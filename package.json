@@ -59,9 +59,12 @@
 	"devDependencies": {
 		"@types/node": "^25.9.3",
 		"clean-pkg-json": "^2.0.0",
+		"cleye": "3.0.0-beta.2",
 		"fs-fixture": "^2.14.0",
 		"lintroll": "^1.30.2",
 		"manten": "^2.0.0",
+		"md-pen": "^1.2.0",
+		"nano-spawn": "^3.0.0",
 		"pkgroll": "^2.27.0",
 		"skills-npm": "^1.2.0",
 		"typescript": "^6.0.2"

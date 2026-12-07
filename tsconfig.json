@@ -13,5 +13,6 @@
 	"include": [
 		"src/**/*.ts",
 		"Tests/**/*.ts",
+		"bench/**/*.ts",
 	],
 }
