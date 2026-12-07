@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createFixture } from 'fs-fixture';
 import type * as WrapperApiModule from '../src/index.ts';
 import type * as OcrModule from '../src/ocr.ts';
-import type * as ServiceModule from '../src/service/index.ts';
+import type * as ServiceModule from '../src/service.ts';
 
 export const fixtureData = (name: string): Buffer => fs.readFileSync(
 	fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)),
@@ -52,7 +52,7 @@ export const importWrapper = async (
 	const [apiModule, ocrModule, serviceApi] = await Promise.all([
 		import(pathToFileURL(fixture.getPath('src/index.ts')).href) as Promise<WrapperApi>,
 		import(pathToFileURL(fixture.getPath('src/ocr.ts')).href) as Promise<typeof OcrModule>,
-		import(pathToFileURL(fixture.getPath('src/service/index.ts')).href) as Promise<ServiceApi>,
+		import(pathToFileURL(fixture.getPath('src/service.ts')).href) as Promise<ServiceApi>,
 	]);
 	const api: WrapperApi = options.service
 		? apiModule
@@ -69,10 +69,8 @@ export const importWrapper = async (
 		/** Unique per call — usable as a `pgrep -f` pattern for shim processes. */
 		binaryPath: fixture.getPath('bin/mac-ocr'),
 		[Symbol.asyncDispose]: async () => {
-			const pids = [
-				serviceApi.servicePidForTesting(),
-				serviceApi.startingServicePidForTesting(),
-			].filter((pid): pid is number => pid !== undefined);
+			const pid = serviceApi.servicePidForTesting();
+			const pids = pid === undefined ? [] : [pid];
 			serviceApi.stopService();
 			try {
 				const deadline = Date.now() + 2000;

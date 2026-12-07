@@ -7,7 +7,7 @@ import {
 	waitForExit,
 	type Spawned,
 } from './process.ts';
-import { ocrWithService } from './service/index.ts';
+import { ocrWithService } from './service.ts';
 import type { Input, OcrOptions, OcrResult } from './types.ts';
 
 const label = 'mac-ocr ocr';

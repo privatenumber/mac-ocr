@@ -18,6 +18,32 @@ public struct ImageLoader: @unchecked Sendable {
 	public let load: (Int) throws -> LoadedImage
 }
 
+/// Open in-memory image or PDF bytes and return a loader that vends pages on demand.
+public func openData(
+	_ data: Data,
+	label: String = "stdin",
+	sourcePath: String? = nil,
+	pdfDpi: Int? = nil,
+	pdfPassword: String? = nil
+) throws -> ImageLoader {
+	guard !data.isEmpty else {
+		throw MessageError("No data received on \(label)")
+	}
+	if isPDFData(data) {
+		return try openPDFFromData(label: label, sourcePath: sourcePath, data: data, dpi: pdfDpi, password: pdfPassword)
+	}
+	return ImageLoader(
+		count: 1,
+		sourcePath: sourcePath,
+		load: { _ in
+			guard let loaded = loadImageFromData(data) else {
+				throw MessageError(label == "stdin" ? "Cannot read image from stdin" : "Cannot read image from URL: \(label)")
+			}
+			return loaded
+		}
+	)
+}
+
 /// Open an `ImageSource` and return a loader that vends pages on demand.
 /// URL sources are downloaded eagerly so that the page count is available
 /// immediately (needed for PDF multi-page sources). File and stdin sources
@@ -56,37 +82,10 @@ public func openSource(_ source: ImageSource, pdfDpi: Int? = nil, pdfPassword: S
 		let sourcePath = outputSourcePath(for: source)
 		// Eager download so we can detect PDFs (need pageCount upfront).
 		let data = try await fetchRemoteData(from: remoteURL, label: urlString)
-		if isPDFData(data) {
-			return try openPDFFromData(label: urlString, sourcePath: sourcePath, data: data, dpi: pdfDpi, password: pdfPassword)
-		}
-		return ImageLoader(
-			count: 1,
-			sourcePath: sourcePath,
-			load: { _ in
-				guard let loaded = loadImageFromData(data) else {
-					throw MessageError("Cannot read image from URL: \(urlString)")
-				}
-				return loaded
-			}
-		)
+		return try openData(data, label: urlString, sourcePath: sourcePath, pdfDpi: pdfDpi, pdfPassword: pdfPassword)
 
 	case .stdin:
 		let data = try readAllStandardInput()
-		guard !data.isEmpty else {
-			throw MessageError("No data received on stdin")
-		}
-		if isPDFData(data) {
-			return try openPDFFromData(label: "stdin", sourcePath: nil, data: data, dpi: pdfDpi, password: pdfPassword)
-		}
-		return ImageLoader(
-			count: 1,
-			sourcePath: nil,
-			load: { _ in
-				guard let loaded = loadImageFromData(data) else {
-					throw MessageError("Cannot read image from stdin")
-				}
-				return loaded
-			}
-		)
+		return try openData(data, label: "stdin", sourcePath: nil, pdfDpi: pdfDpi, pdfPassword: pdfPassword)
 	}
 }

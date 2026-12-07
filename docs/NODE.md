@@ -208,7 +208,7 @@ Main-thread `ocr()` calls in one Node process share an internal native service. 
 
 Worker-thread calls, `ocr.pages()`, both `createSearchablePdf()` overloads, and `supportedLanguages()` run as one-shot processes. Abort and await active worker calls before forcibly terminating a worker, because termination can skip JavaScript cleanup while the one-shot child finishes.
 
-API passwords never enter `argv`: shared `ocr()` calls send them through its internal request stream, while one-shot APIs use `MAC_OCR_PDF_PASSWORD`. The service stages only its active input in a private temporary file and removes it when the operation finishes. The `createSearchablePdf()` file overload opens the supplied local input directly.
+API passwords never enter `argv`: shared `ocr()` calls send inputs and passwords through its internal stdin stream, while one-shot APIs use `MAC_OCR_PDF_PASSWORD`. The `createSearchablePdf()` file overload opens the supplied local input directly.
 
 ## Tree-shaking
 
