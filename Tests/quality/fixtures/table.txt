@@ -1,0 +1,11 @@
+Product Units Price Amount
+
+Pencils 12 2.50 30.00
+
+Folders 8 4.25 34.00
+
+Markers 6 3.75 22.50
+
+Notebooks 15 6.20 93.00
+
+Erasers 20 1.40 28.00

@@ -13,4 +13,5 @@ await describe('mac-ocr', async () => {
 	import('./specs/region-of-interest.ts');
 	import('./specs/process.ts');
 	import('./specs/wrapper.ts');
+	import('./specs/quality-metrics.ts');
 });

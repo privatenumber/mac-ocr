@@ -39,6 +39,8 @@ swift run mac-ocr --help
 
 ### Test
 
+OCR-quality changes and refactors that should preserve behavior must compare `pnpm quality` before and after. See the [OCR quality harness](Tests/quality/README.md) for the workflow.
+
 ```sh
 swift test --no-parallel # Swift suites (spawn .build/debug/mac-ocr)
 pnpm install
@@ -90,6 +92,7 @@ src/                       # Node.js API (published as dist/ via pkgroll)
 Tests/mac-ocrTests/        # Swift Testing suites (TestSupport / VisionGate / Snapshots)
 Tests/specs/ + Tests/index.ts  # Node API suites (manten)
 Tests/fixtures/            # see Tests/fixtures/README.md for provenance
+Tests/quality/             # OCR accuracy corpus + harness
 docs/                      # CLI.md + NODE.md references (shipped to npm)
 skills/                    # agent skill (shipped to npm via skills-npm)
 ```

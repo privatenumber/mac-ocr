@@ -47,6 +47,7 @@
 		"lint": "lintroll --git . && swift format lint --strict --recursive --parallel Sources Tests",
 		"test": "swift test --no-parallel",
 		"test:node": "swift build && mkdir -p bin && cp .build/debug/mac-ocr bin/mac-ocr && node Tests/index.ts",
+		"quality": "swift build && mkdir -p bin && cp .build/debug/mac-ocr bin/mac-ocr && node Tests/quality/run.ts",
 		"prepare": "skills-npm",
 		"prepack": "pnpm build && clean-pkg-json"
 	},
