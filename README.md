@@ -83,7 +83,7 @@ Use `-o` to control the destination — a directory, a `[name]` template, a fixe
 mac-ocr searchable-pdf scan.pdf -o out/              # out/scan.ocr.pdf
 mac-ocr searchable-pdf scan.pdf -o '[name]-ocr.pdf'  # scan-ocr.pdf
 mac-ocr searchable-pdf scan.pdf -o searchable.pdf    # fixed path
-mac-ocr searchable-pdf scan.pdf -o - > scan.pdf      # stdout
+mac-ocr searchable-pdf scan.pdf -o - > scan.ocr.pdf  # stdout
 ```
 
 A fixed path or `-` (stdout) takes a single input in non-merge mode; for multiple per-input outputs use a directory or a `[name]` template.

@@ -65,15 +65,18 @@ public final class OCROutputWriter {
 	private let format: OutputFormat
 	private let outputMode: OutputMode
 	private let hasMultipleSources: Bool
+	private let inputPathKeys: Set<String>
 	private var firstEmit = true
 	private var jsonBuffer: [PageResult] = []
 	private var writeBuffer: [PageResult] = []
+	/// Output-collision keys (see `outputCollisionKey`) of paths already written.
 	private var writtenPaths: Set<String> = []
 
 	public init(
 		format: OutputFormat,
 		outputMode: OutputMode,
-		totalSources: Int
+		totalSources: Int,
+		inputPathKeys: Set<String> = []
 	) throws {
 		if case .static = outputMode, totalSources > 1 {
 			throw UsageError(
@@ -83,6 +86,7 @@ public final class OCROutputWriter {
 		self.format = format
 		self.outputMode = outputMode
 		self.hasMultipleSources = totalSources > 1
+		self.inputPathKeys = inputPathKeys
 	}
 
 	public func emit(
@@ -135,21 +139,23 @@ public final class OCROutputWriter {
 			format: format,
 			outputMode: outputMode
 		)
-		var batchPaths: Set<String> = []
+		try validateOutputPathsDoNotReplaceInputs(files.map(\.path), inputPathKeys: inputPathKeys)
+		var batchKeys: Set<String> = []
 		for file in files {
-			if writtenPaths.contains(file.path) || batchPaths.contains(file.path) {
+			let key = outputCollisionKey(file.path)
+			if writtenPaths.contains(key) || batchKeys.contains(key) {
 				throw MessageError(
 					"Output template produces the same path '\(file.path)' for multiple inputs. "
 						+ "Include per-input placeholders like [name] or [page] to differentiate outputs."
 				)
 			}
-			batchPaths.insert(file.path)
+			batchKeys.insert(key)
 		}
 		for file in files {
 			try ensureParentDirectory(forFile: file.path)
 			try file.content.write(toFile: file.path, atomically: true, encoding: .utf8)
 		}
-		writtenPaths.formUnion(batchPaths)
+		writtenPaths.formUnion(batchKeys)
 	}
 
 	public func finish() throws {

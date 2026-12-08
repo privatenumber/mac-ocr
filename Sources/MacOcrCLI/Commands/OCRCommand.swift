@@ -85,7 +85,8 @@ public struct OCRCommand: AsyncParsableCommand {
 			output: try OCROutputWriter(
 				format: common.format,
 				outputMode: outputMode,
-				totalSources: totalSources
+				totalSources: totalSources,
+				inputPathKeys: inputPathCollisionKeys(for: sources)
 			),
 			resolvedPdfDpi: resolvedPdfDpi(common.pdfDpi),
 			pdfPassword: resolvePdfPassword(recognition.password),
