@@ -122,3 +122,66 @@ public func ensureParentDirectory(forFile path: String) throws {
 		try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
 	}
 }
+
+// MARK: - Collision detection
+
+/// Conservative key for output-collision detection. It resolves redundant
+/// components and symlinked parent directories, then case-folds for macOS's
+/// default APFS. The final path component is not followed because atomic writes
+/// replace the destination entry rather than writing through it. This is not a
+/// general filesystem identity algorithm. Case-sensitive volumes can receive a
+/// fail-closed collision error.
+public func outputCollisionKey(_ path: String) -> String {
+	collisionKey(path, resolveFinalSymlink: false)
+}
+
+private func collisionKey(_ path: String, resolveFinalSymlink: Bool) -> String {
+	let fileManager = FileManager.default
+	let absolutePath =
+		path.hasPrefix("/")
+		? path
+		: fileManager.currentDirectoryPath + "/" + path
+	let components = absolutePath.split(separator: "/").map(String.init)
+	var current = URL(fileURLWithPath: "/")
+	for (index, component) in components.enumerated() {
+		if component == "." { continue }
+		if component == ".." {
+			if fileManager.fileExists(atPath: current.path) {
+				current = current.resolvingSymlinksInPath()
+			}
+			if current.path != "/" {
+				current.deleteLastPathComponent()
+			}
+			continue
+		}
+		current.appendPathComponent(component)
+		let isFinal = index == components.count - 1
+		if !isFinal || resolveFinalSymlink, fileManager.fileExists(atPath: current.path) {
+			current = current.resolvingSymlinksInPath()
+		}
+	}
+	return current.path.lowercased()
+}
+
+/// Returns collision keys for local file inputs (both the input's own path and
+/// its symlink target, if any). URLs and stdin do not name a local path that a
+/// CLI output can replace.
+public func inputPathCollisionKeys(for sources: [ImageSource]) -> Set<String> {
+	var keys: Set<String> = []
+	for source in sources {
+		guard case .file(let path) = source else { continue }
+		keys.insert(collisionKey(path, resolveFinalSymlink: false))
+		keys.insert(collisionKey(path, resolveFinalSymlink: true))
+	}
+	return keys
+}
+
+/// Reject output paths that would replace a local input from this invocation.
+/// Existing files outside the input set remain valid output destinations.
+public func validateOutputPathsDoNotReplaceInputs(_ outputPaths: [String], inputPathKeys: Set<String>) throws {
+	for outputPath in outputPaths {
+		guard !inputPathKeys.contains(outputCollisionKey(outputPath)) else {
+			throw MessageError("Output path '\(outputPath)' would overwrite an input. Choose an output path outside the input set.")
+		}
+	}
+}

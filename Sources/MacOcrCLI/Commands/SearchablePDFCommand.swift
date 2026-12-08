@@ -308,10 +308,6 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 		URL(fileURLWithPath: path).standardizedFileURL.path
 	}
 
-	private func collisionKey(_ path: String) -> String {
-		normalizedFilePath(path).lowercased()
-	}
-
 	private func removeTempDebugOutput(_ debugOutput: DebugOutput) {
 		try? FileManager.default.removeItem(at: debugOutput.tempURL)
 	}
@@ -388,7 +384,8 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 	}
 
 	private func validateMergedOutputRouting() throws {
-		if resolveImageSources(files: files).contains(.stdin) {
+		let sources = resolveImageSources(files: files)
+		if sources.contains(.stdin) {
 			throw ValidationError("`--merge` does not support stdin input. Pass file paths in the desired page order.")
 		}
 		guard let output else {
@@ -411,8 +408,10 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 			throw ValidationError(error.message)
 		}
 		switch mode {
-		case .static:
-			try validateDebugSidecarDoesNotReplacePDF(output)
+		case .static(let path):
+			let inputPathKeys = inputPathCollisionKeys(for: sources)
+			try validateOutputPathsForCommand([path], inputPathKeys: inputPathKeys)
+			try validateDebugSidecarDoesNotReplacePDF(path, inputPathKeys: inputPathKeys)
 			return
 		case .directory:
 			throw ValidationError("`--merge` writes one PDF and does not support directory output. Pass -o <file.pdf> or -o -.")
@@ -426,33 +425,19 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 	private func validateNoDebugOutputCollisions(mode: OutputMode) throws {
 		guard debugEnabled else { return }
 		let sources = resolveImageSources(files: files)
-		var pdfPaths: [String] = []
-		pdfPaths.reserveCapacity(sources.count)
-		for source in sources {
-			let path: String
-			do {
-				path = try resolveOutputPath(
-					mode: mode,
-					sourcePath: outputSourcePath(for: source),
-					page: 1,
-					pageCount: 1,
-					outputExtension: ".pdf"
-				)
-			} catch let error as MessageError {
-				throw ValidationError(error.message)
-			}
-			pdfPaths.append(normalizedFilePath(path))
-		}
+		let pdfPaths = try resolvedOutputPaths(mode: mode, sources: sources)
 
-		let pdfPathSet = Set(pdfPaths.map(collisionKey))
+		let pdfPathSet = Set(pdfPaths.map(outputCollisionKey))
 		var sidecarPaths: Set<String> = []
+		var sidecarOutputPaths: [String] = []
 		for path in pdfPaths {
 			let sidecarPath = debugSidecarURL(forPDFPath: path).path
 			if outputFile != nil, case .file(let inputPath) = sources[0] {
 				try validateDebugSidecarPreservesInput(inputPath, sidecarPath: sidecarPath)
 			}
-			let sidecarKey = collisionKey(sidecarPath)
-			if sidecarKey == collisionKey(path) || pdfPathSet.contains(sidecarKey) {
+			sidecarOutputPaths.append(sidecarPath)
+			let sidecarKey = outputCollisionKey(sidecarPath)
+			if sidecarKey == outputCollisionKey(path) || pdfPathSet.contains(sidecarKey) {
 				throw ValidationError("MAC_OCR_DEBUG=1 sidecar '\(sidecarPath)' would overwrite a PDF output. Use a .pdf output path.")
 			}
 			if sidecarPaths.contains(sidecarKey) {
@@ -460,6 +445,7 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 			}
 			sidecarPaths.insert(sidecarKey)
 		}
+		try validateOutputPathsForCommand(sidecarOutputPaths, inputPathKeys: inputPathCollisionKeys(for: sources))
 	}
 
 	/// The Node file route preserves its input even when debug output is enabled.
@@ -478,11 +464,20 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 		}
 	}
 
-	private func validateDebugSidecarDoesNotReplacePDF(_ path: String) throws {
+	private func validateDebugSidecarDoesNotReplacePDF(_ path: String, inputPathKeys: Set<String>) throws {
 		guard debugEnabled else { return }
 		let sidecarPath = debugSidecarURL(forPDFPath: path).path
-		if collisionKey(sidecarPath) == collisionKey(path) {
+		if outputCollisionKey(sidecarPath) == outputCollisionKey(path) {
 			throw ValidationError("MAC_OCR_DEBUG=1 sidecar '\(sidecarPath)' would overwrite the PDF output. Use a .pdf output path.")
+		}
+		try validateOutputPathsForCommand([sidecarPath], inputPathKeys: inputPathKeys)
+	}
+
+	private func validateOutputPathsForCommand(_ outputPaths: [String], inputPathKeys: Set<String>) throws {
+		do {
+			try validateOutputPathsDoNotReplaceInputs(outputPaths, inputPathKeys: inputPathKeys)
+		} catch let error as MessageError {
+			throw ValidationError(error.message)
 		}
 	}
 
@@ -502,20 +497,10 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 		}
 	}
 
-	/// Reject input sets where two sources resolve to the same output path.
-	/// Each input is written to its own PDF, so a collision would silently
-	/// overwrite an earlier result. The OCR analysis path guards the same way;
-	/// running this in `validate()` fails fast (exit 64) before any rendering
-	/// rather than losing data mid-batch.
-	private func validateNoOutputCollisions(mode: OutputMode) throws {
-		let sources = resolveImageSources(files: files)
-		guard sources.count > 1 else { return }
-
-		var seen: [String: ImageSource] = [:]
-		for source in sources {
-			let path: String
+	private func resolvedOutputPaths(mode: OutputMode, sources: [ImageSource]) throws -> [String] {
+		try sources.map { source in
 			do {
-				path = try resolveOutputPath(
+				return try resolveOutputPath(
 					mode: mode,
 					sourcePath: outputSourcePath(for: source),
 					page: 1,
@@ -525,14 +510,31 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 			} catch let error as MessageError {
 				throw ValidationError(error.message)
 			}
-			if let previous = seen[path] {
+		}
+	}
+
+	/// Reject input sets where two sources resolve to the same output path.
+	/// Each input is written to its own PDF, so a collision would silently
+	/// overwrite an earlier result. The OCR analysis path guards the same way;
+	/// running this in `validate()` fails fast (exit 64) before any rendering
+	/// rather than losing data mid-batch.
+	private func validateNoOutputCollisions(mode: OutputMode) throws {
+		let sources = resolveImageSources(files: files)
+		let paths = try resolvedOutputPaths(mode: mode, sources: sources)
+		try validateOutputPathsForCommand(paths, inputPathKeys: inputPathCollisionKeys(for: sources))
+		guard sources.count > 1 else { return }
+
+		var seen: [String: ImageSource] = [:]
+		for (source, path) in zip(sources, paths) {
+			let key = outputCollisionKey(path)
+			if let previous = seen[key] {
 				throw ValidationError(
 					"'\(previous.displayName)' and '\(source.displayName)' both resolve to the same output '\(path)'. "
 						+ "Searchable PDFs are written one per input and would overwrite each other — give them distinct outputs "
 						+ "(e.g. process each directory separately, or use a fixed -o path for a single input)."
 				)
 			}
-			seen[path] = source
+			seen[key] = source
 		}
 	}
 

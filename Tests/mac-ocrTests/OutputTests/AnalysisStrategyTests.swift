@@ -187,4 +187,36 @@ struct AnalysisStrategyTests {
 		#expect(written.contains("first-output"))
 		#expect(!written.contains("second-output"))
 	}
+
+	@Test func outputTemplateDoesNotReplaceInput() throws {
+		let root = FileManager.default.temporaryDirectory
+			.appendingPathComponent("writer-input-collision-\(UUID().uuidString)")
+		let firstInput = root.appendingPathComponent("scan.png")
+		let laterInput = root.appendingPathComponent("scan.txt")
+		try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: root) }
+		try FileManager.default.copyItem(at: EngineTestSupport.fixturesURL.appendingPathComponent("hello.png"), to: firstInput)
+		let originalLaterInput = Data("analysis input must remain intact".utf8)
+		try originalLaterInput.write(to: laterInput)
+
+		let writer = try OCROutputWriter(
+			format: .text,
+			outputMode: .template(try OutputTemplate(template: root.appendingPathComponent("[name].txt").path)),
+			totalSources: 2,
+			inputPathKeys: inputPathCollisionKeys(for: [.file(firstInput.path), .file(laterInput.path)])
+		)
+		try writer.emit(
+			OCRResult(text: "first-output", observations: []),
+			source: .file(firstInput.path),
+			page: 1,
+			pageCount: 1,
+			width: 10,
+			height: 10
+		)
+
+		#expect(throws: MessageError.self) {
+			try writer.finishSource(loader: makeLoader(sourcePath: firstInput.path))
+		}
+		#expect(try Data(contentsOf: laterInput) == originalLaterInput)
+	}
 }

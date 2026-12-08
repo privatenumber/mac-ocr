@@ -136,6 +136,45 @@ import Testing
 		#expect(FileManager.default.fileExists(atPath: directory + "/document-photo.ocr.pdf"))
 	}
 
+	@Test func defaultOutputDoesNotReplaceLaterInput() throws {
+		let directory = makeTempDir()
+		defer { try? FileManager.default.removeItem(atPath: directory) }
+		let firstInput = directory + "/scan.pdf"
+		let laterInput = directory + "/scan.ocr.pdf"
+		try makeBornDigitalPDF().write(to: URL(fileURLWithPath: firstInput))
+		let originalLaterInput = Data("later input must remain intact".utf8)
+		try originalLaterInput.write(to: URL(fileURLWithPath: laterInput))
+
+		let result = try TestSupport.run(["searchable-pdf", firstInput, laterInput])
+
+		#expect(result.exitCode == 64, "expected usage error; exit \(result.exitCode), stderr: \(result.stderr)")
+		#expect(result.stderr.contains("would overwrite an input"), "stderr: \(result.stderr)")
+		#expect(try Data(contentsOf: URL(fileURLWithPath: laterInput)) == originalLaterInput)
+		#expect(!FileManager.default.fileExists(atPath: directory + "/scan.ocr.ocr.pdf"))
+	}
+
+	@Test func outputInSymlinkedDirectoryDoesNotReplaceInput() throws {
+		let directory = makeTempDir()
+		defer { try? FileManager.default.removeItem(atPath: directory) }
+		let realDirectory = directory + "/real"
+		let symlinkDirectory = directory + "/output"
+		let firstInput = directory + "/scan.pdf"
+		let laterInput = realDirectory + "/scan.ocr.pdf"
+		try FileManager.default.createDirectory(atPath: realDirectory, withIntermediateDirectories: true)
+		try FileManager.default.createSymbolicLink(atPath: symlinkDirectory, withDestinationPath: realDirectory)
+		try makeBornDigitalPDF().write(to: URL(fileURLWithPath: firstInput))
+		let originalLaterInput = Data("symlinked input must remain intact".utf8)
+		try originalLaterInput.write(to: URL(fileURLWithPath: laterInput))
+
+		let result = try TestSupport.run([
+			"searchable-pdf", firstInput, laterInput, "-o", symlinkDirectory + "/[name].ocr.pdf",
+		])
+
+		#expect(result.exitCode == 64, "expected usage error; exit \(result.exitCode), stderr: \(result.stderr)")
+		#expect(result.stderr.contains("would overwrite an input"), "stderr: \(result.stderr)")
+		#expect(try Data(contentsOf: URL(fileURLWithPath: laterInput)) == originalLaterInput)
+	}
+
 	@Test func templateOutputControlsName() throws {
 		let directory = makeTempDir()
 		defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -379,6 +418,24 @@ import Testing
 		#expect(result.exitCode == 64, "expected usage error; exit \(result.exitCode), stderr: \(result.stderr)")
 		#expect(result.stderr.contains("would overwrite a PDF output"))
 		#expect(!FileManager.default.fileExists(atPath: output))
+	}
+
+	@Test func debugSidecarDoesNotReplaceInput() throws {
+		let directory = makeTempDir()
+		defer { try? FileManager.default.removeItem(atPath: directory) }
+		let input = directory + "/out.jsonl"
+		let output = directory + "/out.pdf"
+		let originalInput = Data("debug input must remain intact".utf8)
+		try originalInput.write(to: URL(fileURLWithPath: input))
+
+		let result = try TestSupport.run(
+			["searchable-pdf", input, "-o", output],
+			environment: ["MAC_OCR_DEBUG": "1"]
+		)
+
+		#expect(result.exitCode == 64, "expected usage error; exit \(result.exitCode), stderr: \(result.stderr)")
+		#expect(result.stderr.contains("would overwrite an input"), "stderr: \(result.stderr)")
+		#expect(try Data(contentsOf: URL(fileURLWithPath: input)) == originalInput)
 	}
 
 	@Test func debugBornDigitalPdfWritesSkippedPageRecords() throws {
