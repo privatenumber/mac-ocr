@@ -161,7 +161,7 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 		// input is reported and the batch continues (fail-soft, like the OCR
 		// path); the run exits non-zero if any input failed.
 		let mode = try resolvedOutputMode()
-		let errorSink = ErrorSink()
+		var errorSink = ErrorSink()
 		for (index, source) in sources.enumerated() {
 			let label =
 				sources.count > 1
@@ -193,10 +193,10 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 			} catch {
 				// ErrorSink clears the transient counter line itself before
 				// printing, so the error never appends to it.
-				await errorSink.report(error)
+				errorSink.report(error)
 			}
 		}
-		if await errorSink.hadError {
+		if errorSink.hadError {
 			throw BatchRunFailure()
 		}
 	}

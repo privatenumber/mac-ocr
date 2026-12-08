@@ -52,11 +52,9 @@ public enum OCRStrategy: String, CaseIterable, Sendable {
 	case auto, standard, partitioned
 }
 
-public struct OCRResult: ResultPayload {
+public struct OCRResult: Encodable, Sendable {
 	public let text: String
 	public let observations: [Observation]
-
-	public var textOutput: String { text }
 
 	public init(text: String, observations: [Observation]) {
 		self.text = text
@@ -159,7 +157,7 @@ public struct Observation: Encodable, Sendable {
 		case text, confidence, requestRevision, boundingBox, candidates
 	}
 
-	public func encode(to encoder: Encoder) throws {
+	public func encode(to encoder: any Encoder) throws {
 		var container = encoder.container(keyedBy: CodingKeys.self)
 		try container.encode(text, forKey: .text)
 		try container.encode(confidence, forKey: .confidence)
@@ -250,7 +248,7 @@ func recognizeText(
 	cancellation: OCRCancellation? = nil
 ) throws -> OCRResult {
 	var recognizedObservations: [Observation] = []
-	var recognitionError: Error?
+	var recognitionError: (any Error)?
 	let candidateCount = max(1, min(options.maxCandidates, 10))
 
 	let request = VNRecognizeTextRequest { request, error in

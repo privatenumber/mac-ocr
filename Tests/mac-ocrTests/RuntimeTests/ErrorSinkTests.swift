@@ -5,47 +5,35 @@ import Testing
 
 @Suite("ErrorSink")
 struct ErrorSinkTests {
-
-	@Test func freshSinkHasNoError() async {
+	@Test func freshSinkHasNoError() {
 		let sink = ErrorSink()
-		#expect(await sink.hadError == false)
+		#expect(sink.hadError == false)
 	}
 
-	@Test func reportStringSetsFlagAndWritesToStderr() async {
-		let sink = ErrorSink()
-		await sink.report("something went wrong")
-		#expect(await sink.hadError == true)
+	@Test func reportStringSetsFlagAndWritesToStderr() {
+		var sink = ErrorSink()
+		sink.report("something went wrong")
+		#expect(sink.hadError == true)
 	}
 
-	@Test func reportErrorSetsFlagAndWritesToStderr() async {
-		let sink = ErrorSink()
-		await sink.report(MessageError("cannot read file"))
-		#expect(await sink.hadError == true)
+	@Test func reportErrorSetsFlagAndWritesToStderr() {
+		var sink = ErrorSink()
+		sink.report(MessageError("cannot read file"))
+		#expect(sink.hadError == true)
 	}
 
-	@Test func multipleReportsKeepFlagSet() async {
-		let sink = ErrorSink()
-		await sink.report("error one")
-		await sink.report("error two")
-		#expect(await sink.hadError == true)
+	@Test func multipleReportsKeepFlagSet() {
+		var sink = ErrorSink()
+		sink.report("error one")
+		sink.report("error two")
+		#expect(sink.hadError == true)
 	}
 
-	@Test func eachInvocationStartsClean() async {
-		// Two separate sinks do not share state
-		let sinkA = ErrorSink()
+	@Test func eachInvocationStartsClean() {
+		var sinkA = ErrorSink()
 		let sinkB = ErrorSink()
-		await sinkA.report("error in A")
-		#expect(await sinkA.hadError == true)
-		#expect(await sinkB.hadError == false)
-	}
-
-	@Test func concurrentReportsAllSetFlag() async {
-		let sink = ErrorSink()
-		await withTaskGroup(of: Void.self) { group in
-			for _ in 0..<8 {
-				group.addTask { await sink.report("concurrent error") }
-			}
-		}
-		#expect(await sink.hadError == true)
+		sinkA.report("error in A")
+		#expect(sinkA.hadError == true)
+		#expect(sinkB.hadError == false)
 	}
 }

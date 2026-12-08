@@ -2,6 +2,10 @@
 
 import PackageDescription
 
+let swiftSettings: [SwiftSetting] = [
+	.enableUpcomingFeature("ExistentialAny"),
+]
+
 let package = Package(
 	name: "mac-ocr",
 	platforms: [
@@ -13,7 +17,8 @@ let package = Package(
 	targets: [
 		.target(
 			name: "MacOcrCore",
-			path: "Sources/MacOcrCore"
+			path: "Sources/MacOcrCore",
+			swiftSettings: swiftSettings
 		),
 		.target(
 			name: "MacOcrCLI",
@@ -21,14 +26,16 @@ let package = Package(
 				"MacOcrCore",
 				.product(name: "ArgumentParser", package: "swift-argument-parser"),
 			],
-			path: "Sources/MacOcrCLI"
+			path: "Sources/MacOcrCLI",
+			swiftSettings: swiftSettings
 		),
 		.executableTarget(
 			name: "mac-ocr",
 			dependencies: [
 				"MacOcrCLI",
 			],
-			path: "Sources/mac-ocr"
+			path: "Sources/mac-ocr",
+			swiftSettings: swiftSettings
 		),
 		.testTarget(
 			name: "mac-ocrTests",
@@ -37,7 +44,9 @@ let package = Package(
 				"MacOcrCLI",
 				"mac-ocr",
 			],
-			path: "Tests/mac-ocrTests"
+			path: "Tests/mac-ocrTests",
+			exclude: ["Snapshots"],
+			swiftSettings: swiftSettings
 		),
 	]
 )

@@ -82,7 +82,7 @@ public struct OCRCommand: AsyncParsableCommand {
 
 		try await BatchRunner.run(
 			sources: sources,
-			output: .analysis(
+			output: try OCROutputWriter(
 				format: common.format,
 				outputMode: outputMode,
 				totalSources: totalSources

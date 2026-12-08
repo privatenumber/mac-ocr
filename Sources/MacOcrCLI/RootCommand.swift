@@ -76,7 +76,7 @@ private func runParsedCommand(_ arguments: [String]) async {
 	let commandName = machineCommandName(arguments)
 	do {
 		var command = try MacOcr.parseAsRoot(arguments)
-		if var asyncCommand = command as? AsyncParsableCommand {
+		if var asyncCommand = command as? any AsyncParsableCommand {
 			try await asyncCommand.run()
 		} else {
 			try command.run()

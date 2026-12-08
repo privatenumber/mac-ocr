@@ -9,7 +9,7 @@ let maxRemoteInputBytes = 100 * 1024 * 1024
 /// A URLSession configured for input downloads: explicit request and resource
 /// timeouts instead of `URLSession.shared`'s default 60s request timeout / no
 /// resource cap.
-func makeRemoteInputSession(delegate: URLSessionDataDelegate, configuration: URLSessionConfiguration? = nil) -> URLSession {
+func makeRemoteInputSession(delegate: any URLSessionDataDelegate, configuration: URLSessionConfiguration? = nil) -> URLSession {
 	let configuration = configuration ?? URLSessionConfiguration.ephemeral
 	configuration.timeoutIntervalForRequest = 30
 	configuration.timeoutIntervalForResource = 120
@@ -43,7 +43,7 @@ private final class RemoteDataCollector: NSObject, URLSessionDataDelegate, @unch
 	private let lock = NSLock()
 	private var data = Data()
 	private var dataTask: URLSessionDataTask?
-	private var continuation: CheckedContinuation<Data, Error>?
+	private var continuation: CheckedContinuation<Data, any Error>?
 	private var isCancelled = false
 
 	init(label: String, maxBytes: Int) {
@@ -118,7 +118,7 @@ private final class RemoteDataCollector: NSObject, URLSessionDataDelegate, @unch
 		}
 	}
 
-	func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+	func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
 		if let error {
 			finish(.failure(error))
 			return
@@ -139,7 +139,7 @@ private final class RemoteDataCollector: NSObject, URLSessionDataDelegate, @unch
 		return MessageError("\(label) exceeds the \(limit) limit for URL input. Download it and pass the local file instead.")
 	}
 
-	private func finish(_ result: Result<Data, Error>) {
+	private func finish(_ result: Result<Data, any Error>) {
 		lock.lock()
 		let continuation = self.continuation
 		self.dataTask = nil

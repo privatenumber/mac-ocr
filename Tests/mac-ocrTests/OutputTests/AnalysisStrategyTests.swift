@@ -1,83 +1,83 @@
-import CoreGraphics
 import Foundation
 import Testing
 
 @testable import MacOcrCore
 
-// MARK: - Analysis strategy tests
+private func makeLoader(sourcePath: String) -> ImageLoader {
+	ImageLoader(count: 1, sourcePath: sourcePath, load: { _ in throw MessageError("unused") })
+}
 
-@Suite("OutputStrategy.analysis")
+@Suite("OCROutputWriter")
 struct AnalysisStrategyTests {
-
-	@Test func textFormatPrintsTextOutput() async throws {
-		// The strategy writes to stdout; we verify no error is thrown.
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
-			format: .text,
-			outputMode: .off,
-			totalSources: 1
+	@Test func textFormatPrintsTextOutput() throws {
+		let writer = try OCROutputWriter(format: .text, outputMode: .off, totalSources: 1)
+		try writer.emit(
+			OCRResult(text: "hello", observations: []),
+			source: .file("/fixture.png"),
+			page: 1,
+			pageCount: 1,
+			width: 100,
+			height: 100
 		)
-
-		let context = makeContext(page: 1, pageCount: 1)
-		try await strategy.onResult(AnalysisPayload(label: "hello"), context)
-		try await strategy.onFinish()
+		try writer.finish()
 	}
 
-	@Test func jsonlFormatDoesNotThrow() async throws {
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
-			format: .jsonl,
-			outputMode: .off,
-			totalSources: 1
+	@Test func jsonlFormatDoesNotThrow() throws {
+		let writer = try OCROutputWriter(format: .jsonl, outputMode: .off, totalSources: 1)
+		try writer.emit(
+			OCRResult(text: "jsonl-result", observations: []),
+			source: .file("/fixture.png"),
+			page: 1,
+			pageCount: 1,
+			width: 100,
+			height: 100
 		)
-		let context = makeContext(page: 1, pageCount: 1)
-		try await strategy.onResult(AnalysisPayload(label: "jsonl-result"), context)
-		try await strategy.onFinish()
+		try writer.finish()
 	}
 
-	@Test func jsonFormatAccumulatesAndFlushesOnFinish() async throws {
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
-			format: .json,
-			outputMode: .off,
-			totalSources: 1
+	@Test func jsonFormatAccumulatesAndFlushesOnFinish() throws {
+		let writer = try OCROutputWriter(format: .json, outputMode: .off, totalSources: 1)
+		try writer.emit(
+			OCRResult(text: "first", observations: []),
+			source: .file("/fixture.png"),
+			page: 1,
+			pageCount: 1,
+			width: 100,
+			height: 100
 		)
-		let context = makeContext(page: 1, pageCount: 1)
-		// First call: buffers
-		try await strategy.onResult(AnalysisPayload(label: "first"), context)
-		// Second call: buffers
-		try await strategy.onResult(AnalysisPayload(label: "second"), context)
-		// onFinish: flushes — should not throw
-		try await strategy.onFinish()
+		try writer.emit(
+			OCRResult(text: "second", observations: []),
+			source: .file("/fixture.png"),
+			page: 1,
+			pageCount: 1,
+			width: 100,
+			height: 100
+		)
+		try writer.finish()
 	}
-
-	// MARK: - Template mode (alongside each input)
 
 	@Test func outputTemplateCapturesAndFlushesOnSourceDone() async throws {
 		let tempDir = FileManager.default.temporaryDirectory
-		let tempFile = tempDir.appendingPathComponent("strategy-test-\(UUID().uuidString).png")
-
-		// Create a tiny dummy file so the loader can open it
+		let tempFile = tempDir.appendingPathComponent("writer-test-\(UUID().uuidString).png")
 		let fixture = EngineTestSupport.fixturesURL.appendingPathComponent("hello.png")
 		try FileManager.default.copyItem(at: fixture, to: tempFile)
 		defer { try? FileManager.default.removeItem(at: tempFile) }
 
-		// `[dir]/[name].txt` writes next to the input (the `--sidecar` replacement).
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
+		let writer = try OCROutputWriter(
 			format: .text,
 			outputMode: .template(try OutputTemplate(template: "[dir]/[name].txt")),
 			totalSources: 1
 		)
-
 		let loader = try await openSource(.file(tempFile.path))
-		let context = PageContext(
+		try writer.emit(
+			OCRResult(text: "written", observations: []),
 			source: .file(tempFile.path),
 			page: 1,
 			pageCount: 1,
-			loader: loader,
 			width: 10,
 			height: 10
 		)
-
-		try await strategy.onResult(AnalysisPayload(label: "written"), context)
-		try await strategy.onSourceDone(.file(tempFile.path), loader)
+		try writer.finishSource(loader: loader)
 
 		let outputPath = tempFile.deletingPathExtension().path + ".txt"
 		defer { try? FileManager.default.removeItem(atPath: outputPath) }
@@ -85,152 +85,102 @@ struct AnalysisStrategyTests {
 		#expect(written.contains("written"))
 	}
 
-	// MARK: - Directory mode
-
-	@Test func outputDirectoryModeWritesToCustomDir() async throws {
-		let tempDir = FileManager.default.temporaryDirectory
-		let tempFile = tempDir.appendingPathComponent("strategy-dir-test-\(UUID().uuidString).png")
-		let outputDir = tempDir.appendingPathComponent("strategy-out-\(UUID().uuidString)")
-
-		let fixture = EngineTestSupport.fixturesURL.appendingPathComponent("hello.png")
-		try FileManager.default.copyItem(at: fixture, to: tempFile)
-		defer {
-			try? FileManager.default.removeItem(at: tempFile)
-			try? FileManager.default.removeItem(at: outputDir)
-		}
-
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
-			format: .text,
-			outputMode: .directory(outputDir.path),
-			totalSources: 1
-		)
-
-		let loader = try await openSource(.file(tempFile.path))
-		let context = PageContext(
-			source: .file(tempFile.path),
-			page: 1,
-			pageCount: 1,
-			loader: loader,
-			width: 10,
-			height: 10
-		)
-
-		try await strategy.onResult(AnalysisPayload(label: "dir-written"), context)
-		try await strategy.onSourceDone(.file(tempFile.path), loader)
-
-		// Output should be in outputDir, not next to tempFile.
-		let basename = tempFile.lastPathComponent
-		let expectedPath = outputDir.appendingPathComponent(basename + ".txt").path
-		#expect(FileManager.default.fileExists(atPath: expectedPath), "expected output at \(expectedPath)")
-		let written = try String(contentsOfFile: expectedPath, encoding: .utf8)
-		#expect(written.contains("dir-written"))
-	}
-
-	@Test func outputDirectoryModeCreatesNonexistentDir() async throws {
+	@Test func outputDirectoryModeWritesAndCreatesMissingDirs() async throws {
 		let root = FileManager.default.temporaryDirectory
-			.appendingPathComponent("strategy-mkdir-\(UUID().uuidString)")
+			.appendingPathComponent("writer-dir-\(UUID().uuidString)")
 		let tempFile = root.appendingPathComponent("hello.png")
-		// Use a deeply nested directory that doesn't exist yet inside the same root
 		let outputDir = root.appendingPathComponent("nested/new/dir")
-
 		try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: root) }
 
 		let fixture = EngineTestSupport.fixturesURL.appendingPathComponent("hello.png")
 		try FileManager.default.copyItem(at: fixture, to: tempFile)
 
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
+		let writer = try OCROutputWriter(
 			format: .text,
 			outputMode: .directory(outputDir.path),
 			totalSources: 1
 		)
-
 		let loader = try await openSource(.file(tempFile.path))
-		let context = PageContext(
+		try writer.emit(
+			OCRResult(text: "dir-written", observations: []),
 			source: .file(tempFile.path),
 			page: 1,
 			pageCount: 1,
-			loader: loader,
 			width: 10,
 			height: 10
 		)
+		try writer.finishSource(loader: loader)
 
-		// Should not throw — directory is created automatically.
-		try await strategy.onResult(AnalysisPayload(label: "mkdir"), context)
-		try await strategy.onSourceDone(.file(tempFile.path), loader)
-
-		#expect(FileManager.default.fileExists(atPath: outputDir.path))
+		let expectedPath = outputDir.appendingPathComponent("hello.png.txt").path
+		#expect(FileManager.default.fileExists(atPath: expectedPath))
+		let written = try String(contentsOfFile: expectedPath, encoding: .utf8)
+		#expect(written.contains("dir-written"))
 	}
-
-	// MARK: - Template mode
 
 	@Test func outputTemplateModeRendersPlaceholders() async throws {
 		let root = FileManager.default.temporaryDirectory
-			.appendingPathComponent("strategy-tmpl-\(UUID().uuidString)")
+			.appendingPathComponent("writer-tmpl-\(UUID().uuidString)")
 		let inputFile = root.appendingPathComponent("hello.png")
 		let outputDir = root.appendingPathComponent("out")
-
 		try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: root) }
 
 		let fixture = EngineTestSupport.fixturesURL.appendingPathComponent("hello.png")
 		try FileManager.default.copyItem(at: fixture, to: inputFile)
 
-		let templateString = outputDir.path + "/[name]-processed.[ext].txt"
-		let template = try OutputTemplate(template: templateString)
-
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
-			format: .text,
-			outputMode: .template(template),
-			totalSources: 1
-		)
-
+		let template = try OutputTemplate(template: outputDir.path + "/[name]-processed.[ext].txt")
+		let writer = try OCROutputWriter(format: .text, outputMode: .template(template), totalSources: 1)
 		let loader = try await openSource(.file(inputFile.path))
-		let context = PageContext(
+		try writer.emit(
+			OCRResult(text: "template-result", observations: []),
 			source: .file(inputFile.path),
 			page: 1,
 			pageCount: 1,
-			loader: loader,
 			width: 10,
 			height: 10
 		)
+		try writer.finishSource(loader: loader)
 
-		try await strategy.onResult(AnalysisPayload(label: "template-result"), context)
-		try await strategy.onSourceDone(.file(inputFile.path), loader)
-
-		// Template: out/hello-processed.png.txt
 		let expectedPath = outputDir.appendingPathComponent("hello-processed.png.txt").path
-		#expect(FileManager.default.fileExists(atPath: expectedPath), "expected at \(expectedPath)")
+		#expect(FileManager.default.fileExists(atPath: expectedPath))
 		let written = try String(contentsOfFile: expectedPath, encoding: .utf8)
 		#expect(written.contains("template-result"))
 	}
 
-	@Test func outputTemplateCollisionDoesNotOverwriteFirstAnalysisOutput() async throws {
+	@Test func outputTemplateCollisionDoesNotOverwriteFirstOutput() throws {
 		let root = FileManager.default.temporaryDirectory
-			.appendingPathComponent("strategy-analysis-collision-\(UUID().uuidString)")
+			.appendingPathComponent("writer-collision-\(UUID().uuidString)")
 		let firstInput = root.appendingPathComponent("a/report.png")
 		let secondInput = root.appendingPathComponent("b/report.png")
 		let outputPath = root.appendingPathComponent("out/report.txt")
-
 		try FileManager.default.createDirectory(at: firstInput.deletingLastPathComponent(), withIntermediateDirectories: true)
 		try FileManager.default.createDirectory(at: secondInput.deletingLastPathComponent(), withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: root) }
 
 		let template = try OutputTemplate(template: root.appendingPathComponent("out/[name].txt").path)
-		let strategy = try OutputStrategy<AnalysisPayload>.analysis(
-			format: .text,
-			outputMode: .template(template),
-			totalSources: 2
+		let writer = try OCROutputWriter(format: .text, outputMode: .template(template), totalSources: 2)
+
+		try writer.emit(
+			OCRResult(text: "first-output", observations: []),
+			source: .file(firstInput.path),
+			page: 1,
+			pageCount: 1,
+			width: 10,
+			height: 10
 		)
+		try writer.finishSource(loader: makeLoader(sourcePath: firstInput.path))
 
-		let firstContext = makeContext(sourcePath: firstInput.path)
-		try await strategy.onResult(AnalysisPayload(label: "first-output"), firstContext)
-		try await strategy.onSourceDone(.file(firstInput.path), firstContext.loader)
-
-		let secondContext = makeContext(sourcePath: secondInput.path)
-		try await strategy.onResult(AnalysisPayload(label: "second-output"), secondContext)
-		await #expect(throws: (any Error).self) {
-			try await strategy.onSourceDone(.file(secondInput.path), secondContext.loader)
+		try writer.emit(
+			OCRResult(text: "second-output", observations: []),
+			source: .file(secondInput.path),
+			page: 1,
+			pageCount: 1,
+			width: 10,
+			height: 10
+		)
+		#expect(throws: (any Error).self) {
+			try writer.finishSource(loader: makeLoader(sourcePath: secondInput.path))
 		}
 
 		let written = try String(contentsOfFile: outputPath.path, encoding: .utf8)

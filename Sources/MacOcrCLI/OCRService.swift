@@ -82,7 +82,7 @@ private func serviceUsageError(_ errorMessage: String) -> ServiceError {
 	)
 }
 
-private func serviceError(_ error: Error) -> ServiceError {
+private func serviceError(_ error: any Error) -> ServiceError {
 	if let error = error as? ValidationError {
 		return serviceUsageError(error.message)
 	}

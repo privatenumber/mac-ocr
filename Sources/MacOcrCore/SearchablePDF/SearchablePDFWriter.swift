@@ -531,7 +531,7 @@ public enum SearchablePDF {
 			let renderDocument = reopen()
 			let fallbackColorSpace = CGColorSpaceCreateDeviceRGB()
 
-			func startRender(planIndex: Int) -> Task<Unchecked<CGImage>, Error>? {
+			func startRender(planIndex: Int) -> Task<Unchecked<CGImage>, any Error>? {
 				guard let renderDocument, plans[planIndex].needsOCR else { return nil }
 				let doc = Unchecked(value: renderDocument)
 				let pageNumber = plans[planIndex].pageNumber

@@ -31,7 +31,7 @@ enum MachineErrorReporter {
 	/// `--version`, and other `CleanExit`s — exit code 0) emit no envelope; a
 	/// usage error carries the actual validation text rather than an opaque
 	/// `CommandError` description.
-	static func reportThrownError(_ error: Error, command: String) {
+	static func reportThrownError(_ error: any Error, command: String) {
 		let exitCode = MacOcr.exitCode(for: error)
 		guard exitCode != ExitCode.success else {
 			return
