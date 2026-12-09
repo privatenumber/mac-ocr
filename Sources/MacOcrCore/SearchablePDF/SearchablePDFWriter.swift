@@ -703,9 +703,7 @@ public enum SearchablePDF {
 			if observation.words.isEmpty {
 				drawInvisibleText(observation.text, normalizedBox: observation.boundingBox, mediaBox: mediaBox, into: context)
 			} else {
-				for word in observation.words {
-					drawInvisibleText(word.text, normalizedBox: word.boundingBox, mediaBox: mediaBox, into: context)
-				}
+				drawInvisibleWords(observation.words, lineBox: observation.boundingBox, mediaBox: mediaBox, into: context)
 			}
 		}
 		context.restoreGState()
@@ -725,6 +723,54 @@ public enum SearchablePDF {
 		)
 	}
 
+	private static func drawInvisibleWords(
+		_ words: [WordBox],
+		lineBox: BoundingBox,
+		mediaBox: CGRect,
+		into context: CGContext
+	) {
+		let obsRect = pdfRect(normalizedBox: lineBox, mediaBox: mediaBox)
+		guard obsRect.height > 0 else { return }
+
+		// Use one uniform font size and baseline for all words in an observation
+		// so PDF extractors see consistent line geometry while preventing
+		// adjacent words from overlapping horizontally.
+		let baseFont = makeFont(size: obsRect.height)
+		var scale: CGFloat = 1.0
+		for (index, word) in words.enumerated() where !word.text.isEmpty {
+			let isLast = index + 1 == words.count
+			let drawnText = isLast ? word.text : word.text + " "
+			let wordWidth = CGFloat(word.boundingBox.width) * mediaBox.width
+			let availableWidth: CGFloat
+			if !isLast {
+				let gapToNext = CGFloat(words[index + 1].boundingBox.x - word.boundingBox.x) * mediaBox.width
+				availableWidth = max(gapToNext, wordWidth)
+			} else {
+				availableWidth = wordWidth
+			}
+			guard availableWidth > 0 else { continue }
+			let lineWidth = CGFloat(CTLineGetTypographicBounds(makeLine(drawnText, font: baseFont), nil, nil, nil))
+			if lineWidth > availableWidth {
+				scale = min(scale, availableWidth / lineWidth)
+			}
+		}
+
+		let font = makeFont(size: obsRect.height * scale)
+		for (index, word) in words.enumerated() where !word.text.isEmpty {
+			let drawnText = index + 1 < words.count ? word.text + " " : word.text
+			let line = makeLine(drawnText, font: font)
+			var ascent: CGFloat = 0
+			var descent: CGFloat = 0
+			var leading: CGFloat = 0
+			_ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+
+			let originX = mediaBox.minX + CGFloat(word.boundingBox.x) * mediaBox.width
+			context.textMatrix = .identity
+			context.textPosition = CGPoint(x: originX, y: obsRect.minY + descent)
+			CTLineDraw(line, context)
+		}
+	}
+
 	private static func drawInvisibleText(
 		_ text: String,
 		normalizedBox box: BoundingBox,
@@ -733,30 +779,34 @@ public enum SearchablePDF {
 	) {
 		guard !text.isEmpty else { return }
 
-		let boxHeight = CGFloat(box.height) * mediaBox.height
-		guard boxHeight > 0 else { return }
+		let rect = pdfRect(normalizedBox: box, mediaBox: mediaBox)
+		guard rect.height > 0 else { return }
 
-		let originX = mediaBox.minX + CGFloat(box.x) * mediaBox.width
-		let originY = mediaBox.minY + CGFloat(1 - box.y - box.height) * mediaBox.height
-
-		let font = makeFont(size: boxHeight)
-		let attributes: [NSAttributedString.Key: Any] = [
-			NSAttributedString.Key(kCTFontAttributeName as String): font
-		]
-		let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
-
+		var line = makeLine(text, font: makeFont(size: rect.height))
 		var ascent: CGFloat = 0
 		var descent: CGFloat = 0
 		var leading: CGFloat = 0
-		_ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+		let lineWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+
+		if rect.width > 0, lineWidth > rect.width {
+			line = makeLine(text, font: makeFont(size: rect.height * (rect.width / lineWidth)))
+			_ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+		}
 
 		context.textMatrix = .identity
-		context.textPosition = CGPoint(x: originX, y: originY + descent)
+		context.textPosition = CGPoint(x: rect.minX, y: rect.minY + descent)
 		CTLineDraw(line, context)
 	}
 
+	private static func makeLine(_ text: String, font: CTFont) -> CTLine {
+		let attributes: [NSAttributedString.Key: Any] = [
+			NSAttributedString.Key(kCTFontAttributeName as String): font
+		]
+		return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+	}
+
 	private static func makeFont(size: CGFloat) -> CTFont {
-		let clamped = max(size, 1)
+		let clamped = max(size, 0.1)
 		if let system = CTFontCreateUIFontForLanguage(.system, clamped, nil) {
 			return system
 		}
