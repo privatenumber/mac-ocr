@@ -37,6 +37,22 @@ public struct OCRCommand: AsyncParsableCommand {
 		guard maxCandidates >= 1 && maxCandidates <= 10 else {
 			throw ValidationError("--max-candidates must be between 1 and 10")
 		}
+		if common.format == .markdown {
+			do {
+				try DocumentMarkdownEngine.checkAvailability()
+			} catch {
+				throw ValidationError(error.localizedDescription)
+			}
+			if recognition.fast {
+				throw ValidationError("--fast cannot be combined with --format markdown")
+			}
+			if maxCandidates > 1 {
+				throw ValidationError("--max-candidates cannot be combined with --format markdown")
+			}
+			if recognition.confidence > 0 {
+				throw ValidationError("--confidence cannot be combined with --format markdown")
+			}
+		}
 	}
 
 	public func run() async throws {
@@ -105,7 +121,11 @@ public struct OCRCommand: AsyncParsableCommand {
 				}
 				: nil
 		) { session in
-			try await OCREngine.run(session: session, options: options)
+			if common.format == .markdown {
+				try await DocumentMarkdownEngine.run(session: session, options: options)
+			} else {
+				try await OCREngine.run(session: session, options: options)
+			}
 		}
 		reporter?.finish(outputPath: nil)
 	}

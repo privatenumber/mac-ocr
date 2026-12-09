@@ -2,7 +2,16 @@ import ArgumentParser
 import Foundation
 import MacOcrCore
 
-extension OutputFormat: ExpressibleByArgument {}
+extension OutputFormat: ExpressibleByArgument {
+	public init?(argument: String) {
+		switch argument.lowercased() {
+		case "md":
+			self = .markdown
+		default:
+			self.init(rawValue: argument.lowercased())
+		}
+	}
+}
 
 /// The `ocr` command's own arguments (inputs, format, output routing).
 /// `searchable-pdf` declares its own input/output surface because the
@@ -12,7 +21,7 @@ struct OcrCommandOptions: ParsableArguments {
 	@Argument(help: "Image or PDF paths to process. Use - for stdin.")
 	var files: [String] = []
 
-	@Option(name: .shortAndLong, help: "Output format: text, json, jsonl. Text and jsonl stream; json buffers a single array.")
+	@Option(name: .shortAndLong, help: "Output format: text, markdown (md), json, jsonl. Text, markdown, and jsonl stream; json buffers a single array.")
 	var format: OutputFormat = .text
 
 	/// `-o <path>` / `--output <path>` — write to a path, directory, or template.
