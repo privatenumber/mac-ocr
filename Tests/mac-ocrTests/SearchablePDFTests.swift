@@ -111,6 +111,21 @@ import Testing
 		#expect(text(document).contains("Hello World"))
 	}
 
+	@Test func highDpiWordsStaySeparated() async throws {
+		// Regression: clamping font size to 1pt caused adjacent words on tiny
+		// high-DPI pages (2400 DPI) to overlap and fuse into "HelloWorld".
+		let data = try await VisionGate.shared.withPermit {
+			try await SearchablePDF.render(
+				source: Self.source("hello.png"),
+				options: OCROptions(),
+				pdfDpi: 72,
+				imagePageDpi: 2400
+			)
+		}
+		let document = try #require(PDFDocument(data: data))
+		#expect(text(document).contains("Hello World"))
+	}
+
 	@Test func invisibleTextIsPositionedPerWord() async throws {
 		// The invisible layer draws one run per word at Vision's per-word box,
 		// so selecting "World" must land to the right of "Hello" rather than
