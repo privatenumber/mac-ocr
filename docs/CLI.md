@@ -26,7 +26,7 @@ mac-ocr https://example.com/sign.png
 
 | Flag | Default | Effect |
 |------|---------|--------|
-| `-f, --format <text\|json\|jsonl>` | `text` | Output format. `text` and `jsonl` stream; `json` buffers a single array. |
+| `-f, --format <text\|markdown\|json\|jsonl>` | `text` | Output format (`md` aliases `markdown`, macOS 26+). `text`, `markdown`, and `jsonl` stream; `json` buffers a single array. |
 | `-o, --output <path>` | stdout | Output destination. Existing dir or `dir/` → directory mode; `[name]`/`[page]`/`[ext]`/`[pagecount]`/`[dir]` → template mode; otherwise a fixed file (single input only). |
 | `--pdf-dpi <auto\|72–600>` | `auto` | PDF rasterization DPI. `auto` derives from the page's largest embedded image, clamped to 144–600 (vector-only pages use 144); renders are capped at 200 MP. |
 | `--roi <x,y,w,h>` | full | Region of interest in normalized, top-left-origin coordinates (each in `0–1`; `x+w ≤ 1`, `y+h ≤ 1`). Detection re-normalizes to the region, so this also rescues text too small relative to the full page (see below). |
@@ -73,6 +73,7 @@ The last row is easy to miss: **`--fast` and accurate can support different lang
 | Format | Streams? | Use when |
 |--------|----------|----------|
 | `text` | ✓ | You just want text. Multi-result runs are separated by `==> name <==` headers (multi-page sources show `==> name (page 1/3) <==`). |
+| `markdown` (`md`) | ✓ | macOS 26+ layout recognition via [`RecognizeDocumentsRequest`](https://developer.apple.com/documentation/vision/recognizedocumentsrequest): headings, paragraphs, lists, and GFM tables. Cannot be combined with `--fast`, `--max-candidates > 1`, or `--confidence > 0`. Uses Vision's default minimum text height (`1/32`) to preserve table detection; pass `--min-text-height 0.001` if very small text is skipped. |
 | `jsonl` | ✓ | PDFs, batches, heavy jobs. One JSON object per line, emitted as each page/image completes. |
 | `json`  | ✗ | A downstream tool needs one parseable array. Buffers everything in memory — avoid for large inputs. |
 
@@ -83,7 +84,7 @@ By default results go to stdout. Pass `-o, --output <dest>` to write files inste
 | Form | Example | Result |
 |------|---------|--------|
 | Fixed path | `-o notes.txt` | One file (single input only) |
-| Directory | `-o out/` | `out/<input>.txt` (or `.json`/`.jsonl`) per input |
+| Directory | `-o out/` | `out/<input>.txt` (or `.md`/`.json`/`.jsonl`) per input |
 | Template | `-o '[dir]/[name].txt'` | Rendered per input — e.g. a `.txt` **next to** each input |
 
 Template placeholders:
@@ -98,14 +99,15 @@ Template placeholders:
 
 Always quote template arguments: `[…]` is a glob character class in zsh (and matches files in bash), so an unquoted `-o [name].txt` fails with "no matches found" or expands unexpectedly.
 
-**Text vs. Markdown:** the written content is the recognized text itself (or JSON, for `--format json`/`jsonl`). `mac-ocr` does **not** generate structured/formatted Markdown — a `.md` extension simply stores that plain text in a Markdown file. Fixed paths and templates accept **any extension** (`.txt`, `.md`, `.text`, …):
+**Text vs. Markdown:** `--format text` writes plain recognized text even if the output filename ends in `.md`. Pass `--format markdown` (or `-f md`, macOS 26+) to generate formatted Markdown with headings, paragraphs, lists, and GFM tables. Fixed paths and templates accept **any extension** (`.txt`, `.md`, `.text`, …):
 
 ```sh
-mac-ocr scan.pdf -o notes.md            # recognized text → notes.md
-mac-ocr scans/*.pdf -o '[name].md'      # one .md per input
+mac-ocr scan.pdf --format markdown -o notes.md   # formatted Markdown → notes.md
+mac-ocr scan.pdf -o notes.md                     # plain text → notes.md
+mac-ocr scans/*.pdf -o '[name].md'               # one .md per input
 ```
 
-Directory mode uses the format's default extension (`.txt`, `.json`, or `.jsonl`); use a fixed path or a template for any other extension.
+Directory mode uses the format's default extension (`.txt`, `.md`, `.json`, or `.jsonl`); use a fixed path or a template for any other extension.
 
 ## Output schema
 

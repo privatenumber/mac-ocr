@@ -1,6 +1,6 @@
 ---
 name: mac-ocr
-description: Run the `mac-ocr` macOS CLI (or its Node.js API) to recognize text in images and PDFs, or to create a searchable PDF (from a scanned PDF or an image) with an invisible selectable text layer. Use when asked to OCR, extract, or read text from an image or PDF, stream text from a large PDF page by page, make a scanned PDF searchable/selectable, or convert an image (PNG, JPEG, HEIC, …) into a searchable PDF — on-device via Apple's Vision framework (no cloud, no API key). Prefer it over sending images to a multimodal model when you need fast, accurate, local, cheap text extraction. Covers the default OCR action (text/JSON/JSONL output, batching, stdin, URLs, languages, regions, encrypted-PDF passwords), the `searchable-pdf` and `languages` subcommands, and the Node API (`ocr`, `ocr.pages`, `createSearchablePdf`, `supportedLanguages`). macOS only; not for editing or replacing a PDF's existing text.
+description: Run the `mac-ocr` macOS CLI (or its Node.js API) to recognize text in images and PDFs, or to create a searchable PDF (from a scanned PDF or an image) with an invisible selectable text layer. Use when asked to OCR, extract, or read text from an image or PDF, stream text from a large PDF page by page, make a scanned PDF searchable/selectable, or convert an image (PNG, JPEG, HEIC, …) into a searchable PDF — on-device via Apple's Vision framework (no cloud, no API key). Prefer it over sending images to a multimodal model when you need fast, accurate, local, cheap text extraction. Covers the default OCR action (text/Markdown/JSON/JSONL output, batching, stdin, URLs, languages, regions, encrypted-PDF passwords), the `searchable-pdf` and `languages` subcommands, and the Node API (`ocr`, `ocr.pages`, `createSearchablePdf`, `supportedLanguages`). macOS only; not for editing or replacing a PDF's existing text.
 ---
 
 # mac-ocr
@@ -21,6 +21,7 @@ mac-ocr a.png b.png c.png                # multiple images
 cat screenshot.png | mac-ocr             # stdin (auto-detected)
 mac-ocr https://example.com/img.png      # URL (simple GET only)
 mac-ocr shots/*.png -o '[dir]/[name].txt'  # a .txt next to each image
+mac-ocr report.pdf --format markdown     # headings, paragraphs, lists, tables (macOS 26+)
 mac-ocr --format jsonl scans/*.pdf       # streaming JSONL for big jobs
 ```
 
@@ -28,7 +29,7 @@ mac-ocr --format jsonl scans/*.pdf       # streaming JSONL for big jobs
 
 | Flag | Effect |
 |------|--------|
-| `-f, --format <text\|json\|jsonl>` | Output format. Default `text`. |
+| `-f, --format <text\|markdown\|json\|jsonl>` | Output format (`md` aliases `markdown`, macOS 26+). Default `text`. |
 | `-o, --output <path>` | Write to a file instead of stdout: fixed path, `dir/`, or a template with `[name]`/`[ext]`/`[dir]`/`[page]`/`[pagecount]` (e.g. `'[dir]/[name].txt'` writes next to each input). Quote templates — `[…]` is a glob in zsh |
 | `--pdf-dpi <auto\|72–600>` | PDF rasterization DPI. `auto` (default) sniffs embedded image resolution, clamped to 144–600; vector-only pages use 144. |
 | `--password <pw>` | Password for an encrypted PDF (or set `MAC_OCR_PDF_PASSWORD`) |
@@ -47,6 +48,7 @@ mac-ocr --format jsonl scans/*.pdf       # streaming JSONL for big jobs
 | Format | Streams? | When to use |
 |--------|----------|-------------|
 | `text` (default) | ✓ | You just want text. Multi-result runs get `==> filename <==` headers. |
+| `markdown` (`md`) | ✓ | macOS 26+ layout recognition via [`RecognizeDocumentsRequest`](https://developer.apple.com/documentation/vision/recognizedocumentsrequest): headings, paragraphs, lists, and GFM tables. Rejects `--fast`, `--max-candidates > 1`, and `--confidence > 0`. Uses Vision's `1/32` default minimum text height to preserve table detection; pass `--min-text-height 0.001` if tiny text is skipped. |
 | `jsonl` | ✓ | **Prefer for PDFs, batches, and heavy jobs.** One JSON object per line; memory-bounded, incremental. |
 | `json` | ✗ | Only when a downstream tool needs one parseable array. Buffers everything — avoid for large inputs. |
 

@@ -113,7 +113,7 @@ public final class OCROutputWriter {
 
 		let showHeaders = hasMultipleSources || pageCount > 1
 		switch format {
-		case .text:
+		case .text, .markdown:
 			if showHeaders {
 				if !firstEmit { print("") }
 				print("==> \(entry.displayLabel) <==")
@@ -187,6 +187,7 @@ func resolveOutputFiles(
 	switch format {
 	case .json: fileExtension = ".json"
 	case .jsonl: fileExtension = ".jsonl"
+	case .markdown: fileExtension = ".md"
 	case .text: fileExtension = ".txt"
 	}
 
@@ -205,7 +206,7 @@ func resolveOutputFiles(
 				content = try encodeJSONArray([entry]) + "\n"
 			case .jsonl:
 				content = try encodeJSONLine(entry) + "\n"
-			case .text:
+			case .text, .markdown:
 				content = entry.result.text.isEmpty ? "" : entry.result.text + "\n"
 			}
 			return OutputFile(path: outputPath, content: content)
@@ -231,6 +232,8 @@ func resolveOutputFiles(
 		content = try encodeJSONArray(entries) + "\n"
 	case .jsonl:
 		content = try entries.map { try encodeJSONLine($0) }.joined(separator: "\n") + "\n"
+	case .markdown:
+		content = entries.map(\.result.text).filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n"
 	case .text:
 		content = entries.map(\.result.text).joined(separator: "\n") + "\n"
 	}

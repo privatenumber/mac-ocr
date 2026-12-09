@@ -46,9 +46,10 @@ cat screenshot.png | mac-ocr        # stdin
 mac-ocr https://example.com/a.png   # URL (simple GET)
 ```
 
-Default output is plain text. Use JSON when you need bounding boxes, confidence, or page metadata:
+Default output is plain text. Use `--format markdown` (`-f md`, macOS 26+, powered by Apple Vision's [`RecognizeDocumentsRequest`](https://developer.apple.com/documentation/vision/recognizedocumentsrequest)) to preserve headings, paragraphs, lists, and tables, or JSON when you need bounding boxes, confidence, or page metadata:
 
 ```sh
+mac-ocr report.pdf --format markdown  # headings, paragraphs, lists, and tables (macOS 26+)
 mac-ocr receipt.jpg --format json
 mac-ocr document.pdf --format jsonl   # one JSON object per page, streamed
 ```
@@ -125,7 +126,7 @@ Both OCR and `searchable-pdf` accept the recognition options:
 
 | Flag | Effect |
 |------|--------|
-| `-f, --format <text\|json\|jsonl>` | Output format (default `text`) |
+| `-f, --format <text\|markdown\|json\|jsonl>` | Output format (default `text`; `md` aliases `markdown`, macOS 26+) |
 | `-o, --output <path>` | Output path, directory, or template (`[name]`, `[ext]`, `[dir]`, `[page]`). Default: stdout. Any extension — e.g. `.txt` or `.md`. |
 | `--max-candidates <1–10>` | Alternative text candidates per observation |
 
