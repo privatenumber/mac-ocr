@@ -24,6 +24,14 @@ Neither output contained identical accepted strings whose boxes overlapped by at
 
 Revisit this decision when a way to select readings across scales improves extracted recall without reducing precision or increasing character error. Check additional dense forms and English controls before changing automatic mode.
 
+## Duplicate scan cost
+
+Check geometry before trimming and searching strings in [the duplicate scan](../../Sources/MacOcrCore/SearchablePDF/PartitionedOCR.swift). Both tests must pass. Keep the first matching index and replace winners in place. A spatial index would also have to preserve that order.
+
+On 2026-12-13 (arm64, macOS 27.0.1, Swift 6.4.2), run `MAC_OCR_DEBUG=1 bin/mac-ocr searchable-pdf --merge -l ja-JP --ocr-strategy partitioned -o result.pdf Tests/quality/fixtures/japanese-tax-form.jpg second.jpg O8.jpg O10.jpg` with each release build. Use the O9 page 2, O8 and O10 JPEGs described below. Compared with `a26fc784fab1b815e6cd2abeab6d9adb4fb74b6f`, all four parsed JSONL records matched (524, 484, 573 and 279 observations), as did the 42,403 bytes from `swift Tests/quality/pdf.swift result.pdf`. One run each took 15.67 and 15.55 seconds. That does not establish an end-to-end speedup.
+
+To isolate the scan, seed the accepted list with full-page observations. Replay partition observations in observation ID order, skipping rejections without `supersededBy`. For each recorded pair, process the replacement when the larger ID arrives. Save the accepted list before each update. With `swiftc -O`, alternate first-match scans over those lists, discard one warmup per predicate and take the median of five runs each. Text first took 54, 42, 80 and 21 ms per spread. Geometry first took 0.51, 0.43, 0.61 and 0.15 ms. Both returned the same IDs for all 916 candidates. Both missed three recorded matches between `0〇〇` and `000` on O9 page 2. Use live output for equivalence checks.
+
 ## Recognizing each region once
 
 Six enlarged crops improved all three PDFKit metrics on the Japanese spread. The same cuts on a single English form nearly doubled character error. Keep this as an experiment for two-page spreads. A midpoint cut can cross a line of text on a single page, and PDFKit reading order also affects character error.

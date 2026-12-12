@@ -485,12 +485,12 @@ extension SearchablePDF {
 	}
 
 	private static func isDuplicate(_ lhs: Observation, _ rhs: Observation) -> Bool {
+		guard intersectionOverUnion(lhs.boundingBox, rhs.boundingBox) >= 0.5
+			|| intersectionOverSmallerArea(lhs.boundingBox, rhs.boundingBox) >= 0.6
+		else { return false }
 		let lhsText = lhs.text.trimmingCharacters(in: .whitespacesAndNewlines)
 		let rhsText = rhs.text.trimmingCharacters(in: .whitespacesAndNewlines)
-		let textOverlaps = lhsText == rhsText || lhsText.contains(rhsText) || rhsText.contains(lhsText)
-		guard textOverlaps else { return false }
-		if intersectionOverUnion(lhs.boundingBox, rhs.boundingBox) >= 0.5 { return true }
-		return intersectionOverSmallerArea(lhs.boundingBox, rhs.boundingBox) >= 0.6
+		return lhsText == rhsText || lhsText.contains(rhsText) || rhsText.contains(lhsText)
 	}
 
 	private static func score(_ observation: Observation) -> Double {
