@@ -1,0 +1,100 @@
+# Scaling text recognition
+
+The existing [OCR service](../../Sources/MacOcrCLI/OCRService.swift) can process independent documents in parallel across processes without changing the recognizer. Four warm processes roughly doubled throughput on a mixed workload. Eight increased throughput further but used about twice the physical memory of four. These are measurements on one machine, not a universal worker limit.
+
+The Swift [RecognizeTextRequest](https://developer.apple.com/documentation/vision/recognizetextrequest) API is worth revisiting for batches if it can preserve recognition quality. It ran faster at width four, but it changed the Japanese result and did not improve serial latency here. A switch would also need a fallback before macOS 15. Keep the [legacy serialization guard](../../Sources/MacOcrCore/Runtime/VisionRuntime.swift) when testing process-level parallelism. See also the [cross-process lock experiment](./cross-process-vision-concurrency.md).
+
+## Reproduce
+
+Measured 2026-12-13 on 12-core Apple Silicon with 64 GB RAM, macOS 27.0.1, Swift 6.4.2 and Node 26.13.0. Run from the repository root on macOS 15 or later. Build last because Node tests install a debug executable.
+
+```sh
+pnpm build
+swiftc -O -target "$(uname -m)-apple-macos15" bench/vision.swift -o .vision-bench
+light=Tests/fixtures/document-photo.png
+dense=Tests/quality/fixtures/federal-register.jpg
+for mode in legacy modern service; do
+  ./.vision-bench "$mode" 1 12 "$light"
+  ./.vision-bench "$mode" 1 12 "$dense"
+  ./.vision-bench "$mode" 1 32 "$light" "$dense"
+done
+for mode in modern service; do
+  for width in 2 4 8; do
+    ./.vision-bench "$mode" "$width" 32 "$light" "$dense"
+  done
+done
+```
+
+The [probe](../../bench/vision.swift) warms each slot on each input, then assigns alternating images to the next free slot. Each result must match the warm text for that mode and input. Raw Vision modes reuse image objects. Service mode includes file loading, OCR postprocessing and JSON transport. It bypasses the Node queue. Latency starts at dispatch and excludes queue time. Memory is the largest sum of `ri_phys_footprint` sampled at completions, for the probe in raw modes or just the children in service mode. It can miss transient peaks and excludes external system services.
+
+## Results
+
+Warm serial median latency in milliseconds (12 requests per image):
+
+| Mode | Photo | Federal Register |
+| --- | ---: | ---: |
+| Legacy | 71.2 | 462.9 |
+| Swift | 146.1 | 520.7 |
+| Service | 73.5 | 515.8 |
+
+Mixed workload (16 photos and 16 Federal Register pages):
+
+| Mode | Width | Images/s | p95 ms | Sampled MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Legacy | 1 | 4.08 | 457.8 | 144.7 |
+| Swift | 1 | 3.30 | 516.7 | 136.6 |
+| Swift | 2 | 6.67 | 539.1 | 187.3 |
+| Swift | 4 | 10.11 | 746.4 | 241.0 |
+| Swift | 8 | 11.07 | 1364.2 | 442.1 |
+| Service | 1 | 3.82 | 462.1 | 60.5 |
+| Service | 2 | 4.32 | 487.3 | 104.6 |
+| Service | 4 | 7.28 | 605.1 | 217.0 |
+| Service | 8 | 10.54 | 774.4 | 443.5 |
+
+Repeating service mode with 64 requests in descending width order gave 10.96, 7.46 and 3.55 images/s at widths eight, four and one. A single CLI invocation with `bin/mac-ocr --format jsonl` and the same two paths repeated 16 times emitted 32 records in 9.28 seconds. That includes startup and structured output. Raw Swift results do not establish an end-to-end CLI speedup.
+
+## Recognition parity
+
+The observed minimum text height was 0 for legacy and 0.03125 for Swift. The latter missed all 14 observations in `small-text-large-page.png`. Using the legacy threshold with automatic language detection made the ordered top text and bounding boxes equal on five of six images. Only `japanese-tax-form.jpg` differed. Its word recall improved slightly, but both character and order error increased. These are raw observations before CLI layout processing.
+
+```sh
+./.vision-bench compare 1 1 Tests/fixtures/document-photo.png Tests/quality/fixtures/*.jpg Tests/quality/fixtures/*.png | node --input-type=module -e '
+import fs from "node:fs";
+import { characterErrorRate, wordRecall, orderError } from "./Tests/quality/metrics.ts";
+for (const line of (await new Response(process.stdin).text()).trim().split("\n")) {
+  const [path, defaults, equal, legacy, modern] = JSON.parse(line);
+  console.log(path, defaults, equal);
+  if (path.includes("quality")) {
+    const truth = fs.readFileSync(path.slice(0, -3) + "txt", "utf8");
+    for (const text of [legacy, modern]) {
+      console.log([characterErrorRate, wordRecall, orderError].map(metric => metric(text, truth).toFixed(4)));
+    }
+  }
+}'
+```
+
+```text
+Tests/quality/fixtures/japanese-tax-form.jpg 180 false
+[ '0.7528', '0.4651', '0.2128' ]
+[ '0.7540', '0.4816', '0.2235' ]
+Tests/quality/fixtures/small-text-large-page.png 0 true
+```
+
+## Node admission versus native throughput
+
+Run this separately to include startup, waiting and admission failures. The serial [Node service](../../src/service.ts) with a 512-entry waiting queue returned 513 correct results and 487 capacity errors. Adding workers alone cannot admit this burst: even eight active workers plus 512 waiting calls would reject 480.
+
+```sh
+node --input-type=module -e '
+import { ocr } from "./src/index.ts";
+const start = performance.now();
+const results = await Promise.allSettled(Array.from({ length: 1000 }, () => ocr("Tests/fixtures/hello.png")));
+console.log({
+  correct: results.filter(result => result.value === "Hello World").length,
+  full: results.filter(result => result.reason?.code === "queue_capacity_exceeded").length,
+  seconds: (performance.now() - start) / 1000
+});
+'
+```
+
+A stream can pause after a page while its consumer awaits another OCR call. A shared limit that lets paused streams hold every slot would deadlock that consumer. Test with streams paused on the first page of `Tests/fixtures/multipage.pdf`, then await `ocr()` before advancing any stream. Check cancellation while paused too: releasing capacity must not depend on another call to `next()`.
