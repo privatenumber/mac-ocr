@@ -15,6 +15,8 @@ let package = Package(
 		.package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
 	],
 	targets: [
+		.executableTarget(name: "EmbedSkill"),
+		.plugin(name: "SkillPlugin", capability: .buildTool(), dependencies: ["EmbedSkill"]),
 		.target(
 			name: "MacOcrCore",
 			path: "Sources/MacOcrCore",
@@ -27,7 +29,8 @@ let package = Package(
 				.product(name: "ArgumentParser", package: "swift-argument-parser"),
 			],
 			path: "Sources/MacOcrCLI",
-			swiftSettings: swiftSettings
+			swiftSettings: swiftSettings,
+			plugins: ["SkillPlugin"]
 		),
 		.executableTarget(
 			name: "mac-ocr",

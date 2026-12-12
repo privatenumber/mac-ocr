@@ -38,13 +38,15 @@ enum TestSupport {
 	static func run(
 		_ arguments: [String] = [],
 		stdinData: Data? = nil,
-		environment: [String: String]? = nil
+		environment: [String: String]? = nil,
+		directory: URL? = nil
 	) throws -> RunResult {
 		VisionGate.shared.acquireBlocking()
 		defer { VisionGate.shared.release() }
 
 		let process = Process()
 		process.executableURL = binaryURL
+		if let directory { process.currentDirectoryURL = directory }
 		process.arguments = arguments
 		if let environment {
 			process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
