@@ -82,7 +82,7 @@ Tests/quality/fixtures/small-text-large-page.png 0 true
 
 ## Node admission versus native throughput
 
-Run this separately to include startup, waiting and admission failures. The serial [Node service](../../src/service.ts) with a 512-entry waiting queue returned 513 correct results and 487 capacity errors. Adding workers alone cannot admit this burst: even eight active workers plus 512 waiting calls would reject 480.
+Run this separately to include startup, waiting and admission failures. The serial baseline with a 512-entry waiting queue returned 513 correct results and 487 capacity errors in 13.38 s. Adding workers alone cannot admit this burst: even eight active workers plus 512 waiting calls would reject 480.
 
 ```sh
 node --input-type=module -e '
@@ -97,4 +97,26 @@ console.log({
 '
 ```
 
-A stream can pause after a page while its consumer awaits another OCR call. A shared limit that lets paused streams hold every slot would deadlock that consumer. Test with streams paused on the first page of `Tests/fixtures/multipage.pdf`, then await `ocr()` before advancing any stream. Check cancellation while paused too: releasing capacity must not depend on another call to `next()`.
+The four-worker [Node service](../../src/service.ts) with 1,024 waiting slots returned `correct: 1000, full: 0` in all three runs. The first took 146.97 s. Sampling at about 140 s showed three processes in `readLine` and one in `VNRecognizeTextRequest`. That snapshot does not establish the cause. Two more bursts in a fresh Node process took 6.57 s and 6.35 s. Admission was consistent, elapsed time was not.
+
+To compare application concurrency on the same mixed inputs, run one call at a time, then four at a time in the same process. This includes startup for the first worker and then the three additional workers. The two runs produced two distinct nonempty outputs each at 3.56 and 11.22 images/s respectively. This measures throughput, not text accuracy.
+
+```sh
+node --input-type=module -e '
+import { ocr } from "./src/index.ts";
+const paths = ["Tests/fixtures/document-photo.png", "Tests/quality/fixtures/federal-register.jpg"];
+for (const width of [1, 4]) {
+  const start = performance.now();
+  const results = [];
+  let i = 0;
+  await Promise.all(Array.from({ length: width }, async () => {
+    while (i < 32) {
+      const index = i++;
+      results[index] = await ocr(paths[index % 2]);
+    }
+  }));
+  console.log(width, new Set(results).size, results.every(Boolean), 32000 / (performance.now() - start));
+}'
+```
+
+A stream can pause after a page while its consumer awaits another OCR call. A shared limit that lets paused streams hold every slot would deadlock that consumer. The [concurrency tests](../../Tests/specs/concurrency.ts) pause four streams, await `ocr()` and verify that cancellation frees a worker without another `next()`.

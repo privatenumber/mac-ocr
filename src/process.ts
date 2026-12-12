@@ -69,10 +69,8 @@ export const spawnBinary = (
 		env: {
 			...process.env,
 			MAC_OCR_ERROR_FORMAT: 'json',
-			// The CLI treats an empty password as unset, so only forward
-			// non-empty values; an ambient MAC_OCR_PDF_PASSWORD still flows
-			// through process.env above (the documented fallback).
-			...(options.password ? { MAC_OCR_PDF_PASSWORD: options.password } : undefined),
+			// Use the password captured at admission, even if the environment changed.
+			MAC_OCR_PDF_PASSWORD: options.password,
 		},
 		signal: options.signal,
 		stdio: ['pipe', 'pipe', 'pipe', 'pipe'],

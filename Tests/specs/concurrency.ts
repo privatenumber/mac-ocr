@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, test } from 'manten';
 import spawn from 'nano-spawn';
@@ -11,6 +11,7 @@ import {
 	streamOcr,
 	textRegions,
 } from '../../src/index.ts';
+import { importWrapper } from '../utils.ts';
 
 const binaryPath = fileURLToPath(new URL('../../bin/mac-ocr', import.meta.url));
 const fixturesDirectory = fileURLToPath(new URL('../fixtures', import.meta.url));
@@ -24,6 +25,102 @@ const readFixture = (name: string): Buffer => fs.readFileSync(path.join(fixtures
  * scheduling or process-reuse strategy cannot silently regress user-visible guarantees.
  */
 await describe('concurrency', async () => {
+	test('a full queue drains through four reusable processes', async () => {
+		await using wrapper = await importWrapper(String.raw`#!/bin/sh
+while read -r line; do
+	echo "{\"result\":{\"page\":1,\"pageCount\":1,\"text\":\"$$\"}}"
+done`);
+		const calls = Array.from({ length: 1028 }, () => wrapper.api.ocr('small.png'));
+		await expect(wrapper.api.ocr('overflow.png')).rejects.toMatchObject({
+			code: 'queue_capacity_exceeded',
+		});
+		const results = await Promise.all(calls);
+		expect(new Set(results.slice(0, 4)).size).toBe(4);
+		expect(new Set(results).size).toBe(4);
+	});
+
+	test('a crashed worker is replaced while three siblings remain busy', async () => {
+		await using wrapper = await importWrapper(`#!/bin/sh
+while read -r line; do
+	case "$line" in
+		*crash.png*) exit 1 ;;
+		*hold.png*) continue ;;
+		*) echo '{"result":{"page":1,"pageCount":1,"text":"ok"}}' ;;
+	esac
+done`);
+		const controller = new AbortController();
+		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+		const held = Promise.allSettled(Array.from({ length: 3 }, () => wrapper.api.ocr('hold.png', { signal })));
+		try {
+			const crash = wrapper.api.ocr('crash.png');
+			const next = wrapper.api.ocr('next.png', { signal });
+			await expect(crash).rejects.toMatchObject({ kind: 'runtime' });
+			expect(await next).toBe('ok');
+		} finally {
+			controller.abort();
+			await held;
+		}
+	});
+
+	test('two PDF writers run while queued views count their backing store until aborted', async () => {
+		await using wrapper = await importWrapper('#!/bin/sh\ncat');
+		const write = wrapper.api.createSearchablePdf;
+		const controller = new AbortController();
+		const view = Buffer.alloc(64 * 1024 * 1024).subarray(0, 1);
+		const active = [write(Buffer.from('a')), write(Buffer.from('b'))];
+		const queued = write(view, { signal: controller.signal });
+		const overflow = write(Buffer.from('c'));
+		controller.abort();
+		const replacement = write(Buffer.from('d'));
+		await expect(queued).rejects.toMatchObject({ kind: 'abort' });
+		await expect(overflow).rejects.toMatchObject({ code: 'queue_capacity_exceeded' });
+		const results = await Promise.all([...active, replacement]);
+		expect(results.map(bytes => Buffer.from(bytes).toString())).toStrictEqual(['a', 'b', 'd']);
+	});
+
+	test('language queries share a process only during a matching request', async () => {
+		await using wrapper = await importWrapper('#!/bin/sh\necho "$$"');
+		const query = wrapper.api.supportedLanguages;
+		const [first, second, fast] = await Promise.all([
+			query(), query({ fast: false }), query({ fast: true }),
+		]);
+		expect(first).toStrictEqual(second);
+		expect(first).not.toBe(second);
+		expect(first).not.toStrictEqual(fast);
+		expect(await query()).not.toStrictEqual(first);
+	});
+
+	test('paused streams leave OCR available and abort frees a slot without advancing', async () => {
+		const controller = new AbortController();
+		const input = readFixture('multipage.pdf');
+		const streams = Array.from({ length: 4 }, (_, index) => streamOcr(input, {
+			signal: index === 0 ? controller.signal : undefined,
+		}));
+		try {
+			await Promise.all(streams.map(stream => stream.next()));
+			await expect(streamOcr(input).next()).rejects.toMatchObject({
+				code: 'queue_capacity_exceeded',
+			});
+			expect(await ocr(readFixture('hello.png'), { signal: AbortSignal.timeout(5000) })).toContain('Hello World');
+			controller.abort();
+			const signal = AbortSignal.timeout(5000);
+			for (;;) {
+				try {
+					const pages = await Array.fromAsync(streamOcr(input, { signal }));
+					expect(pages.length).toBe(3);
+					break;
+				} catch (error) {
+					if (!(error instanceof MacOcrError) || error.code !== 'queue_capacity_exceeded') {
+						throw error;
+					}
+					await setImmediate();
+				}
+			}
+		} finally {
+			await Promise.all(streams.map(stream => stream.return(undefined)));
+		}
+	});
+
 	test('a parallel burst of mixed calls all resolve correctly', async () => {
 		const hello = readFixture('hello.png');
 		const multipage = readFixture('multipage.pdf');
@@ -105,7 +202,6 @@ await describe('concurrency', async () => {
 
 		// Abort queued work immediately and abort index 0 after it has entered active work.
 		queuedController.abort();
-		await delay(10);
 		activeController.abort();
 
 		const settled = await settledPromise;

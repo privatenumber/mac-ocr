@@ -8,7 +8,7 @@ import { fixtureData, importWrapper, processExists } from '../utils.ts';
 
 await describe('service', () => {
 	test('reuses one warm process across calls', async () => {
-		stopService();
+		await stopService();
 		const first = await ocr(fixtureData('hello.png'));
 		const firstPid = servicePidForTesting();
 		const second = await ocr(fixtureData('hello.png'));

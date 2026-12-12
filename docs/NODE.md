@@ -177,13 +177,18 @@ Queued `ocr()` calls stop waiting immediately when aborted. Aborting active reco
 
 ## Concurrency
 
-`ocr()` calls run one at a time. A large `Promise.all()` burst does not improve OCR throughput; prefer a serial loop or an application-level concurrency limit.
+Each module instance has independent limits:
 
-The waiting queue accepts up to 512 calls and a conservative 64 MiB memory budget. Additional calls reject with `MacOcrError` code `queue_capacity_exceeded`. One larger input is accepted when no other call is waiting.
+- `ocr()` runs up to four calls in parallel. Workers start on demand, accept more calls as they finish, and exit after 30 seconds of inactivity. Idle workers let Node exit.
+- `streamOcr()` uses a dedicated worker from the first document until the stream ends. Up to four streams can hold workers, even when paused. A fifth stream rejects instead of waiting. Finish, close, or abort a stream to free its worker. Paused streams leave `ocr()` available.
+- `createSearchablePdf()` runs up to two calls in parallel, each in its own process.
+- `supportedLanguages()` shares concurrent queries with the same `fast` setting. A later call starts a new query.
+
+`ocr()` and `createSearchablePdf()` each have a first-in, first-out queue for up to 1,024 waiting calls and 64 MiB of waiting inputs. Paths count by UTF-8 length. Each byte view counts its entire backing buffer. These limits exclude active calls and results.
+
+Calls that exceed either queue limit or the stream limit reject with `MacOcrError` code `queue_capacity_exceeded`. For large batches, limit the number of calls in flight and pass file paths when possible.
 
 ## Runtime behavior
-
-`ocr()` shares a serial native service within a module instance. The idle service lets Node exit. Each `streamOcr()` iterator starts its own service so a paused consumer cannot block other calls. Each searchable PDF or language request runs a separate process.
 
 Recognition sends passwords through the service's stdin. Searchable PDF creation uses `MAC_OCR_PDF_PASSWORD`.
 
