@@ -78,6 +78,68 @@ Reproduction on 2026-12-13 with the same release build, OpenCV 5.1.0 and PyMuPDF
 3. For shape avoidance, use OpenCV `connectedComponentsWithStats` on each half's dark pixels. Keep components of at least 8 pixels in area, at least 3 pixels wide and 4 high, with each dimension at most 4% of the corresponding full image dimension. Within 5% of page height either side of each third, minimize the number of component boxes cut through, then the five-row score.
 4. From `pdftotext -bbox`, replace byte `0x07` in O10 with `?` before XML parsing. Select whole words matching `[一-鿿]{2,3}` up to 18 raster pixels high or `[ぁ-んァ-ヿ一-鿿ー]{4,12}` at any height. Count an occurrence if any `PDFDocument.findString` selection with empty options has bounds containing the native word center mapped to PDFKit coordinates. Mirroring the center horizontally gave zero or one hit per spread per variant.
 
+### Can we add missing labels without losing existing matches?
+
+Even additions outside every accepted box changed which words PDFKit could locate. Keep the current merge rule. On the four spreads above, no rejected partition observation contained a missing query at its native center. Of 580 misses in accepted observations, 407 had no accepted box covering the center. The six enlarged JPEG crops recovered 40 missing strings at the right centers, but only 13 survived a rule excluding any overlap with accepted boxes. Those 13 came with 289 additional observations in total. The query set is incomplete, so this ratio does not measure precision.
+
+To isolate the writer, capture `MAC_OCR_DEBUG=1` output with `-l ja-JP` for the partitioned JPEGs and the six standard crops with shape avoidance. Map each crop's observation and word boxes back to the page. Replay accepted observations through the [invisible text drawing methods](../../Sources/MacOcrCore/SearchablePDF/SearchablePDFWriter.swift) in page order, sorting by x when normalized top coordinates differ by at most 0.01 and by y otherwise. The replay reproduced every baseline hit and miss. PDFKit located 759 of 775 occurrences even on the native PDFs, so some misses can come from the measurement itself.
+
+| Replay | Located / 775 | Gained / lost vs baseline | O9 page 1 word precision |
+| --- | ---: | ---: | ---: |
+| Partitioned baseline | 193 | 0 / 0 | 79.36% |
+| Add disjoint observations | 203 | 11 / 1 | 76.10% |
+| Add only disjoint observations with confidence ≥ 0.5 | 198 | 7 / 2 | 78.50% |
+| Add only disjoint observations matching `[ぁ-んァ-ヿ一-鿿ー]{2,}` in full | 201 | 9 / 1 | 77.74% |
+| Replace with all six crops | 219 | 43 / 17 | 85.19% |
+| Fit single words to box width and center vertically | 195 | 2 / 0 | 79.41% |
+| Sort strictly by y, then x | 191 | 1 / 3 | 79.24% |
+| Fit and sort | 192 | 1 / 2 | 79.24% |
+
+For example, adding disjoint observations left 31 matches for `対応分` on O9 page 2 but lost one native center. Fitting alone kept the center hits on O8, yet the number of highlights with intersection over union above 0.5 against native boxes fell from 39 to 34. A count of matches anywhere on the page would miss both changes.
+
+### Does enlarging a raster substitute for more source detail?
+
+No on these spreads. Enlarging helped recover some labels, but genuine 300 DPI renders gave more correctly located searches overall. Most of the gain came from O9 page 1. On O10 the six higher-resolution crops lost four hits and gained one.
+
+| Input and strategy | O9 p1 | O9 p2 | O8 | O10 | Located / 775 | O9 p1 recall / precision / character error (%) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Whole 150 DPI PNG, partitioned | 51 | 63 | 54 | 17 | 185 | 60.82 / 81.37 / 82.72 |
+| Two 150 DPI halves at the gutter, unscaled | 52 | 60 | 57 | 16 | 185 | 55.57 / 85.86 / 80.84 |
+| Six 150 DPI crops, unscaled | 60 | 68 | 59 | 16 | 203 | 62.60 / 82.04 / 80.20 |
+| Six 150 DPI PNG crops enlarged to target size | 67 | 70 | 58 | 18 | 213 | 66.20 / 82.53 / 80.34 |
+| Six 300 DPI PNG crops at target size | 127 | 89 | 62 | 15 | 293 | 74.84 / 87.65 / 80.03 |
+| Same crops with an 8 px white border | 122 | 95 | 62 | 18 | 297 | 74.19 / 89.30 / 79.29 |
+| Unpadded 300 DPI crops reduced to half size | 63 | 70 | 58 | 18 | 209 | 64.95 / 83.03 / 80.10 |
+| Reduced crops enlarged back to target size | 81 | 74 | 56 | 18 | 229 | 67.03 / 83.42 / 80.76 |
+| Whole 300 DPI PNG, standard | 30 | 54 | 35 | 17 | 136 | 42.08 / 92.91 / 77.14 |
+| Whole 150 DPI PNG enlarged to 4961 x 3508, partitioned | 78 | 71 | 63 | 19 | 231 | 76.01 / 72.61 / 86.69 |
+| Whole 300 DPI PNG, partitioned | 124 | 89 | 65 | 18 | 296 | 82.34 / 72.44 / 91.59 |
+
+Render the four source pages with `pdftocairo -f PAGE -l PAGE -singlefile -r DPI -png INPUT OUTPUT` at 150 and 300 DPI. Project the same six shape-avoiding rectangles from the JPEG onto each render by rounding scaled edges. For target-size runs, resize each crop to twice the original JPEG crop dimensions. Use OpenCV `INTER_CUBIC` for resizing except `INTER_AREA` for the half-size reduction. Use standard Japanese OCR and replay as above. The reference text only scores the results. For whole pages, search the actual output of `mac-ocr searchable-pdf -l ja-JP --ocr-strategy STRATEGY -o result.pdf page.png`. Adding `--min-text-height 0.008` to standard OCR gave identical center hits.
+
+With production partitioning, enlarging the whole 150 DPI page gained 53 hits and lost seven. Rendering directly at 300 DPI gained another 77 and lost 12 relative to enlargement. On O9 page 1, word recall rose at both steps but precision fell and character error increased. A second 300 DPI run and an `auto` run reproduced every hit and miss. `auto` selected partitioning on all four 300 DPI spreads.
+
+Six unscaled crops gained 36 hits and lost 18 against the two unscaled halves. The 300 DPI crops gained 90 hits and lost 10 against the enlarged 150 DPI crops. Against whole-page 300 DPI partitioning they gained 29 and lost 32. Of those 32 losses, 27 native boxes lay more than 32 target pixels inside a crop. For 24 of those 27, no accepted crop observation containing the string covered its center. Moving cuts to avoid bisecting labels cannot explain most of the losses.
+
+Adding a white border outside each 300 DPI crop and adjusting the box mapping gained 37 hits and lost 33 against unpadded crops. Against production partitioning it gained 27 and lost 26. For the 174 occurrences where the native PDF returned exactly one result at the right location, padded crops located 103 and production located 100. Summing results beyond the first per query gave zero and 13 respectively. Extra results suggest duplication but do not prove it.
+
+The padded crops also traded recall for precision on every spread. For this separate check, compare PDFKit text against `pdftotext -f PAGE -l PAGE INPUT -`, normalize both with NFKC, remove whitespace and count overlapping four-character sequences within `[ぁ-んァ-ヿ一-鿿ー]{4,}` runs. Sum the smaller count for each sequence and divide by reference or output count for recall or precision. This ignores reading order beyond each sequence.
+
+| Spread | Partitioned 300 DPI recall / precision (%) | Padded crops recall / precision (%) |
+| --- | ---: | ---: |
+| O9 page 1 | 56.7 / 57.2 | 52.9 / 67.7 |
+| O9 page 2 | 27.1 / 71.5 | 24.6 / 79.0 |
+| O8 page 1 | 47.3 / 74.1 | 41.4 / 83.0 |
+| O10 page 1 | 95.1 / 69.8 | 94.1 / 94.9 |
+
+The six unpadded 300 DPI inputs took 3.00 to 4.33 seconds per spread with `--merge` in one run, excluding crop preparation and replay. Complete forced partitioned PDFs took 6.49 to 14.52 seconds across two 300 DPI runs. The timings cover different work and do not establish a speedup.
+
+As a separate diagnostic, isolate horizontal queries no taller than 18 pixels on the 2480 x 1753 grid. Pad native bounds by 3 pixels at 150 DPI or 6 at 300 DPI, enlarge by 3x or 1.5x respectively and pack in query order on white sheets up to 2000 pixels per side. Use the largest 300 DPI enlarged patch per spread plus 48 pixels in each dimension as the cell size and inset patches by 24 pixels. Count a match if an observation centered in the cell contains the query. Of 635 occurrences (none on O10), 150 DPI PNGs gave 141 matches and 300 DPI PNGs gave 222 (+85/-4). Requiring the whole observation to equal the query gave 112 and 198. These sheets use reference coordinates and artificial spacing. They cannot predict performance on scans.
+
+At 150 DPI, 341 cells had no observation centered inside and 153 had observations without a substring match. At 300 DPI those counts were 262 and 151. More cells received text, but a centered observation alone is a poor proxy for a readable label.
+
+All four spreads come from one guide. Reconsider a change only with independent forms and real scans, checking paired gains and losses, transcript precision, duplicates, reading order and end-to-end time. These renders do not establish a scanner DPI threshold.
+
 ### Other controls
 
 On the first spread, forcing `ja-JP` instead of automatic language selection raised partitioned precision from 68.59% to 79.32% but lowered recall from 66.42% to 63.90%. The extra split with `-l ja-JP -c 0.5` reached 65.16% recall and 80.75% precision with 83.65% character error. Whitening horizontal and vertical rules with 45 or 100 pixel morphological openings reduced Japanese partitioned recall to 62.47% or 60.04%. Setting `--min-text-height 0.004` did not change the Japanese scores. Check the runtime default with `swift -e 'import Vision; print(VNRecognizeTextRequest().minimumTextHeight)'` (0.0 here).
