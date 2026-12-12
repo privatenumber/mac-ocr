@@ -84,7 +84,17 @@ Tests/quality/fixtures/japanese-tax-form.jpg 180 false
 Tests/quality/fixtures/small-text-large-page.png 0 true
 ```
 
+## Explicit language validation
+
+Keep [language validation](../../Sources/MacOcrCLI/Options/RecognitionOptions.swift) per request. Requests without explicit languages skip it. A persistent cache would save about 24 microseconds per explicit request and could retain the empty list that [the Vision query](../../Sources/MacOcrCore/Engines/OCREngine.swift) returns on failure. Revisit only if profiling shows that validation accounts for a material share of service latency.
+
+On arm64 macOS 27.0.1 with Swift 6.4.2 (`swift -O -`), time ten batches of 1,000 lookups with `DispatchTime.now().uptimeNanoseconds`. Discard the first batch and take the median of the remaining nine. In each iteration, use an autorelease pool, alternate `en-US` and `EN-us`, lowercase the key and sum the matched string lengths. Compare creating a `VNRecognizeTextRequest`, setting its recognition level, querying `supportedRecognitionLanguages()` and building the lowercase dictionary on each iteration with reusing one dictionary per level.
+
+Accurate mode (33 languages) took 24.24 microseconds per lookup versus 0.056 with reuse. Fast mode (6 languages) took 22.52 versus 0.063. These timings exclude argument parsing and recognition.
+
 ## Node admission versus native throughput
+
+With Node 26.13.0 and a missing executable, 16 simultaneous `ocr()` calls made 16 launch attempts in v2.0.0 and four with pool-wide failure handling. All 16 rejected with `spawn:ENOENT`. The [concurrency tests](../../Tests/specs/concurrency.ts) restore the executable before Node delivers the errors so an unintended retry would succeed. Keep this decision in the pool: dedicated streams share the launch code but have no claim on queued calls.
 
 Run this separately to include startup, waiting and admission failures. The serial baseline with a 512-entry waiting queue returned 513 correct results and 487 capacity errors in 13.38 s. Adding workers alone cannot admit this burst: even eight active workers plus 512 waiting calls would reject 480.
 

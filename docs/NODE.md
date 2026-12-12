@@ -212,6 +212,8 @@ The shared recognition queue and the separate `createSearchablePdf()` queue each
 
 Calls that exceed either queue limit or the stream limit reject with `MacOcrError` code `queue_capacity_exceeded`. For large batches, limit the number of calls in flight and pass file paths when possible.
 
+If no recognition worker can start, queued recognition calls reject with `kind: 'spawn'`. A later call can retry. If another worker is running, queued calls keep their place.
+
 On Apple Silicon, macOS may need to compile recognition models on first use. Starting several workers at once can repeat that work. If your first batch is slow, try awaiting `ocr()` for one small image with text representative of the batch before submitting the rest. Use the same languages and recognition settings. A blank image or a call with `fast: true` can leave the default recognizer cold.
 
 ## Runtime behavior

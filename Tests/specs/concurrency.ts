@@ -39,6 +39,41 @@ done`);
 		expect(new Set(results).size).toBe(4);
 	});
 
+	test('a missing binary fails the queued batch but a later call can retry', async () => {
+		await using wrapper = await importWrapper(`#!/bin/sh
+read -r line
+echo '{"result":{"page":1,"pageCount":1,"text":"ok"}}'`);
+		const saved = `${wrapper.binaryPath}.saved`;
+		fs.renameSync(wrapper.binaryPath, saved);
+		const calls = Array.from({ length: 16 }, () => wrapper.api.ocr('small.png'));
+		// Restore before the first error event so any queued retry would succeed.
+		fs.renameSync(saved, wrapper.binaryPath);
+		for (const result of await Promise.allSettled(calls)) {
+			expect(result).toMatchObject({
+				status: 'rejected',
+				reason: {
+					kind: 'spawn',
+					cause: { code: 'ENOENT' },
+				},
+			});
+		}
+		expect(await wrapper.api.ocr('retry.png')).toBe('ok');
+	});
+
+	test('one failed launch leaves queued calls intact when other workers start', async () => {
+		await using wrapper = await importWrapper(`#!/bin/sh
+while read -r line; do
+	echo '{"result":{"page":1,"pageCount":1,"text":"ok"}}'
+done`);
+		const saved = `${wrapper.binaryPath}.saved`;
+		fs.renameSync(wrapper.binaryPath, saved);
+		const failed = wrapper.api.ocr('first.png');
+		fs.renameSync(saved, wrapper.binaryPath);
+		const remaining = Promise.all(Array.from({ length: 4 }, () => wrapper.api.ocr('small.png')));
+		await expect(failed).rejects.toMatchObject({ kind: 'spawn' });
+		expect(await remaining).toStrictEqual(['ok', 'ok', 'ok', 'ok']);
+	});
+
 	test('a crashed worker is replaced while three siblings remain busy', async () => {
 		await using wrapper = await importWrapper(`#!/bin/sh
 while read -r line; do

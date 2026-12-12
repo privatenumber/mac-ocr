@@ -389,6 +389,10 @@ const withWorker = <Result>(
 		return await run(worker);
 	} finally {
 		if (worker.closed) {
+			// A failed launch has no PID, even before Node emits its error event.
+			if (worker.failure?.kind === 'spawn' && !slots.some(({ worker: peer }) => peer && !peer.closed && peer.pid > 0)) {
+				queue.rejectWaiting(worker.failure);
+			}
 			await worker.exit;
 		} else {
 			slot.timer = setTimeout(() => killWorker(worker), 30_000).unref();
