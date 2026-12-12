@@ -182,12 +182,7 @@ extension SearchablePDF {
 			}
 		}
 
-		let sorted = accepted.map(\.observation).sorted { lhs, rhs in
-			if abs(lhs.boundingBox.y - rhs.boundingBox.y) > 0.01 {
-				return lhs.boundingBox.y < rhs.boundingBox.y
-			}
-			return lhs.boundingBox.x < rhs.boundingBox.x
-		}
+		let sorted = readingOrder(accepted.map(\.observation))
 		let debug: DebugRecognizedPage?
 		if collectDebug {
 			let recognition = debugRecognition(
@@ -205,6 +200,28 @@ extension SearchablePDF {
 			ocr: OCRResult(text: sorted.map(\.text).joined(separator: "\n"), observations: sorted),
 			debug: debug
 		)
+	}
+
+	static func readingOrder(_ observations: [Observation]) -> [Observation] {
+		var ordered = observations.sorted {
+			$0.boundingBox.y + $0.boundingBox.height < $1.boundingBox.y + $1.boundingBox.height
+		}
+		var end = ordered.count
+		while end > 0 {
+			// All boxes in a row must share a horizontal line. Pairwise overlap
+			// is not transitive, so it cannot be part of a sort predicate.
+			var start = end - 1
+			var top = ordered[start].boundingBox.y
+			while start > 0 {
+				let box = ordered[start - 1].boundingBox
+				guard box.y + box.height > top else { break }
+				top = max(top, box.y)
+				start -= 1
+			}
+			ordered[start..<end].sort { $0.boundingBox.x < $1.boundingBox.x }
+			end = start
+		}
+		return ordered
 	}
 
 	private static func crop(_ image: CGImage, to partition: BoundingBox) -> CGImage? {
