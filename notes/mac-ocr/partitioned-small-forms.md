@@ -56,6 +56,28 @@ Mirroring the OCR boxes horizontally still gave 75 and 40 matches for enlarged c
 
 Four-character sequences miss short labels. For native runs of two or three kanji at most 18 pixels high, count a hit when the OCR box covers the run's center and contains its text. Enlarged crops improved the first spread from 6 to 17 of 89 runs, but the second stayed at 25 of 160. Native runs can be fragments of a label. Verify complete labels and search highlights on unrelated forms before selecting a strategy.
 
+### Does a detected gutter predict better PDF search?
+
+No. The detector selected four spreads from the same guide and skipped the IRS form, Federal Register, table and small-text raster fixtures. On the second O9 spread, even cuts that avoided character shapes lost 11 baseline search hits and gained only four. Keep the existing strategy.
+
+Each pair below counts correctly located PDFKit hits for short / longer queries. The denominator counts native word occurrences, not distinct strings or manually verified labels.
+
+| Spread | Queries | Partitioned | Midpoint + low ink | Gutter only | Gutter + low ink | Gutter + shape avoidance |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| O9 page 1 | 89 / 131 | 5 / 44 | 16 / 62 | 11 / 49 | 9 / 57 | 11 / 62 |
+| O9 page 2 | 160 / 220 | 26 / 42 | 24 / 45 | 25 / 41 | 21 / 42 | 21 / 40 |
+| O8 page 1 | 42 / 110 | 12 / 45 | 10 / 45 | 11 / 45 | 11 / 46 | 12 / 48 |
+| O10 page 1 | 0 / 23 | 0 / 19 | 0 / 16 | 0 / 16 | 0 / 18 | 0 / 19 |
+
+On O9 page 2, the native boxes for `配偶者の合計所得金額`, `専従者給与` and `青色申告特別控除額` lie entirely inside the bottom-right crop (x ≥ 1222, y ≥ 1100). All three searches failed even before reassembly. On page 1, repeating OCR with `MAC_OCR_DEBUG=1` on the top-right crop showed `支払保険料等の汁` for `支払保険料等の計`. Moving cuts away from text cannot by itself guarantee correct readings inside a crop.
+
+Reproduction on 2026-12-13 with the same release build, OpenCV 5.1.0 and PyMuPDF 2.2:
+
+1. Add page 1 of [O8](https://www.nta.go.jp/taxes/shiraberu/shinkoku/tebiki/2025/pdf/O/O8.pdf) and [O10](https://www.nta.go.jp/taxes/shiraberu/shinkoku/tebiki/2025/pdf/O/O10.pdf) using the O9 page 2 raster settings. Use `ja-JP`, 2x enlargement for all crop variants and single-page reconstruction as above.
+2. On landscape images, find contiguous columns with at most 1% dark pixels per column (grayscale below 175). Take the midpoint of the widest run spanning 1% to 12% of image width with center between 40% and 60% of width. Gutter only stops here. Low ink uses the five-row score above.
+3. For shape avoidance, use OpenCV `connectedComponentsWithStats` on each half's dark pixels. Keep components of at least 8 pixels in area, at least 3 pixels wide and 4 high, with each dimension at most 4% of the corresponding full image dimension. Within 5% of page height either side of each third, minimize the number of component boxes cut through, then the five-row score.
+4. From `pdftotext -bbox`, replace byte `0x07` in O10 with `?` before XML parsing. Select whole words matching `[一-鿿]{2,3}` up to 18 raster pixels high or `[ぁ-んァ-ヿ一-鿿ー]{4,12}` at any height. Count an occurrence if any `PDFDocument.findString` selection with empty options has bounds containing the native word center mapped to PDFKit coordinates. Mirroring the center horizontally gave zero or one hit per spread per variant.
+
 ### Other controls
 
 On the first spread, forcing `ja-JP` instead of automatic language selection raised partitioned precision from 68.59% to 79.32% but lowered recall from 66.42% to 63.90%. The extra split with `-l ja-JP -c 0.5` reached 65.16% recall and 80.75% precision with 83.65% character error. Whitening horizontal and vertical rules with 45 or 100 pixel morphological openings reduced Japanese partitioned recall to 62.47% or 60.04%. Setting `--min-text-height 0.004` did not change the Japanese scores. Check the runtime default with `swift -e 'import Vision; print(VNRecognizeTextRequest().minimumTextHeight)'` (0.0 here).
