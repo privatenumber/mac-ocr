@@ -7,7 +7,7 @@ npm install mac-ocr
 ```
 
 ```ts
-import { ocr, streamOcr, textRegions, markdown, createSearchablePdf, supportedLanguages } from 'mac-ocr'
+import { ocr, streamOcr, textRegions, markdown, detectOrientation, createSearchablePdf, supportedLanguages } from 'mac-ocr'
 ```
 
 ## Input
@@ -36,6 +36,17 @@ for (const page of pages) {
 ```
 
 `textRegions()` returns a format that makes `ocr()` resolve to `TextRegionsPage[]`, even for one image. Each region has `text`, `confidence` and `bounds`. Set `includeWordBounds: true` for `words` with `text` and `bounds`. All bounds use `{ x, y, width, height }` normalized to 0 through 1 from the top left. `alternatives` accepts an integer from 0 through 9 and limits the number of additional readings per region (default 0). Each alternative has `text` and `confidence` and excludes the best candidate.
+
+## `detectOrientation(input, options?)`
+
+Pass image bytes (`Uint8Array` or `Buffer`). The result is the clockwise rotation in degrees needed to make the text upright after applying EXIF orientation. For example, a scan displayed 90° clockwise needs a `270` correction.
+
+```ts
+const correction = await detectOrientation(bytes, { languages: ['ja-JP', 'en-US'] })
+// 0 | 90 | 180 | 270 | null
+```
+
+`0` means upright. `null` means Vision recognized no text or the leading directions tied. Each recognized line gets one vote. Detection uses accurate recognition and accepts only `languages` and `signal`. It does not rotate the image or measure small amounts of skew.
 
 ## `streamOcr(inputs, options?)`
 
@@ -179,12 +190,12 @@ Queued `ocr()` calls stop waiting immediately when aborted. Aborting active reco
 
 Each module instance has independent limits:
 
-- `ocr()` runs up to four calls in parallel. Workers start on demand, accept more calls as they finish, and exit after 30 seconds of inactivity. Idle workers let Node exit.
+- `ocr()` and `detectOrientation()` share a queue and run up to four calls in parallel between them. Workers start on demand, accept more calls as they finish, and exit after 30 seconds of inactivity. Idle workers let Node exit.
 - `streamOcr()` uses a dedicated worker from the first document until the stream ends. Up to four streams can hold workers, even when paused. A fifth stream rejects instead of waiting. Finish, close, or abort a stream to free its worker. Paused streams leave `ocr()` available.
 - `createSearchablePdf()` runs up to two calls in parallel, each in its own process.
 - `supportedLanguages()` shares concurrent queries with the same `fast` setting. A later call starts a new query.
 
-`ocr()` and `createSearchablePdf()` each have a first-in, first-out queue for up to 1,024 waiting calls and 64 MiB of waiting inputs. Paths count by UTF-8 length. Each byte view counts its entire backing buffer. These limits exclude active calls and results.
+The shared recognition queue and the separate `createSearchablePdf()` queue each accept up to 1,024 waiting calls and 64 MiB of waiting inputs in first-in, first-out order. Paths count by UTF-8 length. Each byte view counts its entire backing buffer. These limits exclude active calls and results.
 
 Calls that exceed either queue limit or the stream limit reject with `MacOcrError` code `queue_capacity_exceeded`. For large batches, limit the number of calls in flight and pass file paths when possible.
 

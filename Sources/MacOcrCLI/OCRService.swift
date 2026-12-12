@@ -9,6 +9,7 @@ private struct ServiceRequest: Decodable {
 	let path: String?
 	let page: Int?
 	let regions: Bool?
+	let detectOrientation: Bool?
 	let includeWordBounds: Bool?
 	let password: String?
 }
@@ -49,6 +50,12 @@ private struct ServiceResponse: Encodable {
 
 private func serveDocument(_ request: ServiceRequest, encoder: JSONEncoder) async throws {
 	let command = try OCRCommand.parse(request.arguments + ["-"])
+	if request.detectOrientation == true {
+		guard let input = request.input else { throw ValidationError("Expected image bytes") }
+		let correction = try await detectOrientation(input, languages: command.recognition.language)
+		try writeResponse(["result": correction], encoder: encoder)
+		return
+	}
 	var options = try command.recognition.buildOCROptions(
 		regionOfInterest: try command.common.roi.map(parseRegionOfInterest),
 		maxCandidates: command.maxCandidates
@@ -101,7 +108,7 @@ private func serveDocument(_ request: ServiceRequest, encoder: JSONEncoder) asyn
 	}
 }
 
-private func writeResponse(_ response: ServiceResponse, encoder: JSONEncoder) throws {
+private func writeResponse(_ response: some Encodable, encoder: JSONEncoder) throws {
 	var payload = try encoder.encode(response)
 	payload.append(0x0A)
 	FileHandle.standardOutput.write(payload)
