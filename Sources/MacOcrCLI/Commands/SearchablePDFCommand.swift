@@ -10,6 +10,11 @@ extension OCRStrategy: ExpressibleByArgument {
 }
 
 public struct SearchablePDFCommand: AsyncParsableCommand {
+	struct OutputExists: LocalizedError {
+		let path: String
+		var errorDescription: String? { "Output already exists: \(path)" }
+	}
+
 	public static let configuration = CommandConfiguration(
 		commandName: "searchable-pdf",
 		abstract: "Create a PDF with an invisible, selectable OCR text layer.",
@@ -59,6 +64,9 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 	@Option(name: .long, help: .hidden)
 	var outputFile: String?
 
+	@Flag(name: .long, help: "Fail instead of replacing an existing output file.")
+	var noOverwrite = false
+
 	@Flag(
 		name: .long,
 		help: "OCR every page, including pages that already have selectable text (skipped by default). Existing digital text may appear twice in copy/search."
@@ -101,6 +109,9 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 	var roi: String?
 
 	public func validate() throws {
+		if noOverwrite, output == "-" {
+			throw ValidationError("--no-overwrite requires file output.")
+		}
 		try validatePdfDpi(pdfDpi)
 		try imageQuality?.requireUnitInterval(name: "--image-quality")
 		try imagePageDpi?.requireDPI(name: "--image-page-dpi")
@@ -190,6 +201,8 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 					)
 				}
 				reporter.finish(outputPath: path)
+			} catch let error as OutputExists where sources.count == 1 {
+				throw error
 			} catch {
 				// ErrorSink clears the transient counter line itself before
 				// printing, so the error never appends to it.
@@ -264,7 +277,7 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 		defer { try? FileManager.default.removeItem(at: tempURL) }
 		defer { debugOutput.map(removeTempDebugOutput) }
 		try await write(tempURL, debugOutput?.options)
-		try replaceFile(at: outputURL, with: tempURL)
+		try publish(tempURL, to: outputURL)
 		try debugOutput.map(commitDebugOutput)
 	}
 
@@ -313,12 +326,20 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 	}
 
 	private func commitDebugOutput(_ debugOutput: DebugOutput) throws {
-		try replaceFile(at: debugOutput.finalURL, with: debugOutput.tempURL)
+		try publish(debugOutput.tempURL, to: debugOutput.finalURL)
 	}
 
-	private func replaceFile(at outputURL: URL, with tempURL: URL) throws {
-		guard rename(tempURL.path, outputURL.path) == 0 else {
-			throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+	private func publish(_ tempURL: URL, to outputURL: URL) throws {
+		let result =
+			noOverwrite
+			? renamex_np(tempURL.path, outputURL.path, UInt32(RENAME_EXCL))
+			: rename(tempURL.path, outputURL.path)
+		guard result == 0 else {
+			let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+			if code == .EEXIST, noOverwrite {
+				throw OutputExists(path: outputURL.path)
+			}
+			throw POSIXError(code)
 		}
 	}
 

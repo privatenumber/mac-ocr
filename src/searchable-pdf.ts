@@ -19,6 +19,7 @@ const valueArgument = (flag: string, value?: number | string): string[] => (
 const buildSearchablePdfArgs = (options?: SearchablePdfOptions): string[] => [
 	'searchable-pdf',
 	...buildArgs(options),
+	...flagArgument('--no-overwrite', options?.overwrite === false),
 	...flagArgument('--ocr-all-pages', options?.ocrAllPages),
 	...valueArgument('--image-quality', options?.imageQuality),
 	...valueArgument('--image-page-dpi', options?.imagePageDpi),
@@ -63,6 +64,9 @@ export async function createSearchablePdf(
 ): Promise<Uint8Array | void> {
 	if (arguments.length > 2 || 'inputPath' in options || 'outputPath' in options) {
 		throw new TypeError('Expected createSearchablePdf(input, { output })');
+	}
+	if (options.overwrite !== undefined && (options.output === undefined || typeof options.overwrite !== 'boolean')) {
+		throw new TypeError('Expected a boolean overwrite option with file output.');
 	}
 	const { signal } = options;
 	const password = options.password || process.env.MAC_OCR_PDF_PASSWORD;

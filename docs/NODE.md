@@ -68,14 +68,16 @@ The iterator starts work on demand. It requests the next page only when you adva
 
 ```ts
 const bytes = await createSearchablePdf('scan.jpg')
-await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'output/book.pdf' })
+await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'output/book.pdf', overwrite: false })
 ```
 
 Pass one input or a non-empty array to merge in order. Merging stages byte inputs in temporary files and passes local paths directly. Without `output`, the promise resolves to a complete `Uint8Array`. With a literal output path or `file:` URL object it resolves to `void` after publication.
 
 Paths do not expand templates or infer directory output. The destination must differ from every source, including existing hard links and symlinks. Do not replace paths during processing.
 
-Missing parent directories are created. Output is finalized and closed in a unique sibling `.<destination-name>.<uuid>.tmp`, then atomically renamed over the destination. Before publication, failures preserve an existing destination. Normal errors clean up the temporary file; process termination can leave it behind. Completion does not guarantee durability across power failure. Debug sidecars, when enabled, are published separately from the PDF. A debug sidecar that aliases the input is rejected by native validation.
+File output replaces an existing file by default. Set `overwrite: false` with `output` to preserve it. If the destination exists at publication, even if another process created it during OCR, the promise rejects with a `MacOcrError` whose `kind` is `runtime` and `code` is `output_exists`.
+
+Missing parent directories are created. Output is finalized and closed in a unique sibling `.<destination-name>.<uuid>.tmp`, then atomically renamed to the destination. Before publication, failures preserve an existing destination. Normal errors clean up the temporary file; process termination can leave it behind. Completion does not guarantee durability across power failure. Debug sidecars follow the same overwrite policy but are published separately after the PDF. A sidecar collision leaves the new PDF in place. A debug sidecar that aliases the input is rejected by native validation.
 
 File output avoids retaining the complete encoded output PDF in an application-owned memory buffer. Local PDFs open through a file-backed Core Graphics document. An unchanged, fully searchable PDF is copied byte-for-byte, preserving its metadata; rewritten PDFs have the [same preservation limitations as the CLI](CLI.md#searchable-pdf), including loss of annotations, outlines, and metadata. Page plans/references, rendering, Vision, and framework caches still consume memory. This is not constant memory, bounded total RSS, or zero-copy operation. The bytes API and CLI stdout still buffer output; stdin and URL inputs are not streamed.
 

@@ -39,7 +39,7 @@ enum MachineErrorReporter {
 		let isUsage = exitCode == ExitCode.validationFailure
 		report(
 			kind: isUsage ? .usage : .runtime,
-			code: isUsage ? "usage_error" : "runtime_error",
+			code: error is SearchablePDFCommand.OutputExists ? "output_exists" : (isUsage ? "usage_error" : "runtime_error"),
 			message: MacOcr.message(for: error),
 			exitCode: exitCode.rawValue,
 			command: command

@@ -40,6 +40,7 @@ import Testing
 	@Test func literalOutputRejectsConflictingRouting() throws {
 		let input = TestSupport.fixturePath("hello.png")
 		for arguments in [
+			["--no-overwrite", "-o", "-", input],
 			["--output-file", "literal.pdf", "-o", "other.pdf", input],
 			["--output-file", "literal.pdf", "--merge", "-"],
 			["--output-file", "literal.pdf", input, input],
@@ -83,6 +84,40 @@ import Testing
 		#expect(try FileManager.default.contentsOfDirectory(atPath: directory).sorted() == ["existing.pdf", "invalid.txt"])
 	}
 
+	@Test func noOverwritePublishesOnlyOnce() async throws {
+		let directory = makeTempDir()
+		defer { try? FileManager.default.removeItem(atPath: directory) }
+		let output = URL(fileURLWithPath: directory + "/out.pdf")
+		let command = try SearchablePDFCommand.parse(["--no-overwrite", "scan.pdf"])
+		let original = Data("original".utf8)
+		try await command.writeStagedFile(path: output.path) { url, _ in
+			try original.write(to: url)
+		}
+		await #expect(throws: SearchablePDFCommand.OutputExists.self) {
+			try await command.writeStagedFile(path: output.path) { url, _ in
+				try Data("replacement".utf8).write(to: url)
+			}
+		}
+		#expect(try Data(contentsOf: output) == original)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory) == ["out.pdf"])
+	}
+
+	@Test func noOverwritePreservesDestinationCreatedDuringWrite() async throws {
+		let directory = makeTempDir()
+		defer { try? FileManager.default.removeItem(atPath: directory) }
+		let output = URL(fileURLWithPath: directory + "/out.pdf")
+		let sentinel = Data("concurrent output".utf8)
+		let command = try SearchablePDFCommand.parse(["--no-overwrite", "scan.pdf"])
+		await #expect(throws: SearchablePDFCommand.OutputExists.self) {
+			try await command.writeStagedFile(path: output.path) { url, _ in
+				try Data("staged output".utf8).write(to: url)
+				try sentinel.write(to: output, options: .withoutOverwriting)
+			}
+		}
+		#expect(try Data(contentsOf: output) == sentinel)
+		#expect(try FileManager.default.contentsOfDirectory(atPath: directory) == ["out.pdf"])
+	}
+
 	@Test func finalizationWriteFailureDoesNotPublish() async throws {
 		let directory = makeTempDir()
 		defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -94,7 +129,7 @@ import Testing
 		var outputDescriptor: Int32 = -1
 		do {
 			try await VisionGate.shared.withPermit {
-				try await SearchablePDFCommand().writeStagedFile(path: output) { url, _ in
+				try await SearchablePDFCommand.parse(["empty.png"]).writeStagedFile(path: output) { url, _ in
 					_ = try await SearchablePDF.renderSource(
 						source: .file(TestSupport.fixturePath("empty.png")),
 						destination: .file(

@@ -108,10 +108,17 @@ export type OcrOptions = CommonOptions & {
  * Recognition/PDF options for both {@link createSearchablePdf} overloads.
  * File calls wait for child closure on abort; publication can win an abort race.
  */
-export type SearchablePdfOptions = CommonOptions & {
+export type SearchablePdfOptions = CommonOptions & ({
 
 	/** Write to a literal local path instead of returning PDF bytes. */
+	output: string | URL;
+
+	/** Set to false to reject with `output_exists` instead of replacing a file. Default true. */
+	overwrite?: boolean;
+} | {
 	output?: string | URL;
+	overwrite?: undefined;
+}) & {
 
 	/**
 	 * OCR every page, including pages that already have selectable text

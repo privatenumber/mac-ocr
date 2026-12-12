@@ -10,12 +10,16 @@ export const checkSignatures = (
 	const pdf: Promise<Uint8Array> = createSearchablePdf(bytes, {
 		...options,
 		output: undefined,
+		overwrite: undefined,
 	});
 	const file: Promise<void> = createSearchablePdf(['scan.pdf', bytes], {
 		output: 'out.pdf',
+		overwrite: false,
 		languages: ['en-US'],
 		signal,
 	});
+	// @ts-expect-error Only file output supports overwrite.
+	createSearchablePdf(bytes, { overwrite: false });
 	// @ts-expect-error The destination must be a path or file URL.
 	createSearchablePdf(bytes, { output: true });
 	createSearchablePdf({
