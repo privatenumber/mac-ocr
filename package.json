@@ -42,7 +42,7 @@
 	},
 	"packageManager": "pnpm@10.20.0",
 	"scripts": {
-		"build": "node scripts/write-version.mjs && swift build -c release --arch arm64 --arch x86_64 -Xswiftc -Osize -Xlinker -dead_strip && mkdir -p bin && cp \"$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/mac-ocr\" bin/mac-ocr && strip -rSTx bin/mac-ocr && pkgroll",
+		"build": "node scripts/write-version.mjs && swift build --build-system swiftbuild -c release --arch arm64 --arch x86_64 -Xswiftc -Osize -Xlinker -dead_strip && mkdir -p bin && cp \"$(swift build --build-system swiftbuild -c release --arch arm64 --arch x86_64 --show-bin-path)/mac-ocr\" bin/mac-ocr && strip -rSTx bin/mac-ocr && pkgroll",
 		"typecheck": "tsc",
 		"lint": "lintroll --git . && swift format lint --strict --recursive --parallel Sources Tests",
 		"test": "swift test --no-parallel",
