@@ -97,7 +97,7 @@ console.log({
 '
 ```
 
-The four-worker [Node service](../../src/service.ts) with 1,024 waiting slots returned `correct: 1000, full: 0` in all three runs. The first took 146.97 s. Sampling at about 140 s showed three processes in `readLine` and one in `VNRecognizeTextRequest`. That snapshot does not establish the cause. Two more bursts in a fresh Node process took 6.57 s and 6.35 s. Admission was consistent, elapsed time was not.
+The four-worker [Node service](../../src/service.ts) with 1,024 waiting slots returned `correct: 1000, full: 0` in all three runs. The first took 146.97 s during [model compilation](#cold-starts-on-apple-silicon). Two more bursts in a fresh Node process took 6.57 s and 6.35 s.
 
 To compare application concurrency on the same mixed inputs, run one call at a time, then four at a time in the same process. This includes startup for the first worker and then the three additional workers. The two runs produced two distinct nonempty outputs each at 3.56 and 11.22 images/s respectively. This measures throughput, not text accuracy.
 
@@ -120,3 +120,28 @@ for (const width of [1, 4]) {
 ```
 
 A stream can pause after a page while its consumer awaits another OCR call. A shared limit that lets paused streams hold every slot would deadlock that consumer. The [concurrency tests](../../Tests/specs/concurrency.ts) pause four streams, await `ocr()` and verify that cancellation frees a worker without another `next()`.
+
+## Cold starts on Apple Silicon
+
+On this machine, four simultaneous first calls amplified the cost of compiling Vision models for the Apple Neural Engine. During the 146.97 s burst, `ANECompilerService` logged 12 non-overlapping network compilations totaling 143.47 s. The last ended 0.47 s before the burst finished. Recognition overlapped compilation, so these durations are not additive.
+
+Within each group of four compilations, the number of `Dram Required` entries and their sum matched. After each of the last four compilations, a different worker logged its first `assetsForQuery` within half a second. The model paths were redacted. In a repeat with a fresh signing identifier, `sample <worker-pid> 1 10` showed the Vision recognition queue waiting in `-[_ANEClient compileModel:options:qos:error:]` via `xpc_connection_send_message_with_reply_sync`.
+
+For each cold trial, copy `bin/mac-ocr` to a new temporary executable and run `codesign -f -s - -i "local.ocr.$(uuidgen)" "$copy"` on the copy. For Node, redirect `child_process.spawn` to that copy for `--service` and run the 1,000-call benchmark above. For the staged trial, await one of the calls before submitting the other 999. For the warm repeat, start fresh workers with the same executable. All calls returned `Hello World`.
+
+| Trial | First response per worker (seconds from start) | Total seconds | Network compilations |
+| --- | --- | ---: | ---: |
+| Cold, one call then 999 | 44.84, 45.07, 45.07, 45.07 | 51.41 | 3 |
+| Cold, all at once | 93.50, 111.70, 129.50, 147.27 | 147.27 | 12 |
+| Warm, all at once | 0.26, 0.26, 0.27, 0.27 | 6.60 | 0 |
+
+Running `"$copy" Tests/fixtures/hello.png` directly took 44.56 s with three compilations, then 0.14 s with none. A fresh signing identifier reproduced the cold behavior here. This does not establish how macOS keys or evicts compiled models, or how often users encounter it.
+
+For homogeneous batches, starting with one small image can avoid duplicate work. Keep this a caller choice: gating the [worker pool](../../src/service.ts) on the first result would let a slow or stalled document block unrelated calls even when the models are warm. The [concurrency tests](../../Tests/specs/concurrency.ts) require progress while other workers are blocked.
+
+To check another burst, run this immediately afterward and restrict the time window to the benchmark. Substitute the executable name for `mac-ocr` if the copy has a different name. The compiler log covers the whole machine. Pair each `Start` and `End` by thread and compare the timestamps with worker activity.
+
+```sh
+/usr/bin/log show --last 5m --style compact --predicate \
+  '(process == "ANECompilerService" AND (eventMessage CONTAINS "compilation of network" OR eventMessage CONTAINS "Dram Required")) OR (process == "mac-ocr" AND eventMessage CONTAINS "assetsForQuery")'
+```
