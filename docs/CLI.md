@@ -253,6 +253,8 @@ Without a target, `--install` and `--uninstall` check `AI_AGENT` first, then age
 
 Installation copies the skill once per destination. Reinstalling skips identical copies and replaces the entire `mac-ocr` directory when its contents differ, including local edits. Both actions require an existing directory to identify itself as `mac-ocr` in `SKILL.md`. Installation refuses a symlink at the destination. Uninstall removes the link itself. Status messages go to stderr.
 
+Concurrent `mac-ocr` installs and uninstalls targeting the same skills directory run one at a time. Other skills directories can update independently.
+
 ## Exit codes
 
 | Code | Meaning |
