@@ -7,15 +7,27 @@ struct SkillInstaller {
 	private let manager = FileManager.default
 
 	func apply(uninstall: Bool) throws -> String {
+		// The parent stays in place while we rename the skill. Lock it before
+		// inspecting the destination so waiters see the completed operation.
+		let parent = destination.deletingLastPathComponent()
+		if !uninstall {
+			try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+		}
+		let lock = open(parent.path, O_RDONLY | O_DIRECTORY | O_EXLOCK | O_CLOEXEC)
+		guard lock != -1 else {
+			let code = errno
+			if uninstall && code == ENOENT { return "Not installed" }
+			throw MessageError("Cannot lock \(parent.path): \(String(cString: strerror(code)))")
+		}
+		defer { close(lock) }
+
 		let existing = try check(destination, allowLink: uninstall)
 		if uninstall && !existing { return "Not installed" }
 		if !uninstall && existing && isCurrent { return "Up to date" }
 
-		let parent = destination.deletingLastPathComponent()
 		let staged = parent.appendingPathComponent(".mac-ocr-\(UUID().uuidString)")
 		let backup = parent.appendingPathComponent(".mac-ocr-\(UUID().uuidString).pending")
 		if !uninstall {
-			try manager.createDirectory(at: parent, withIntermediateDirectories: true)
 			try manager.createDirectory(at: staged, withIntermediateDirectories: false)
 		}
 		defer { if !uninstall { try? manager.removeItem(at: staged) } }
@@ -27,8 +39,7 @@ struct SkillInstaller {
 			}
 		}
 
-		// Recheck the entry we actually moved before deleting it. A concurrent
-		// installer must never overwrite a replacement or our recovery copy.
+		// The lock is advisory. Recheck what we moved before deleting it.
 		if existing { try move(destination, to: backup) }
 		do {
 			if existing, try !check(backup, allowLink: uninstall) {

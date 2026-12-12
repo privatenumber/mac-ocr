@@ -45,6 +45,35 @@ import Testing
 		}
 	}
 
+	@Test func concurrentUpdatesReplaceOneCopy() throws {
+		let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+		let file = root.appendingPathComponent("mac-ocr/SKILL.md")
+		try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+		defer { try? manager.removeItem(at: root) }
+		let content = try Data(contentsOf: source)
+		try (content + Data("old".utf8)).write(to: file)
+
+		let processes = try (0..<12).map { _ in
+			let process = Process()
+			process.executableURL = TestSupport.binaryURL
+			process.arguments = ["skills", "--install", root.path]
+			let status = Pipe()
+			process.standardError = status
+			try process.run()
+			return (process, status)
+		}
+		let statuses = processes.map { process, status in
+			let output = String(decoding: status.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+			process.waitUntilExit()
+			#expect(process.terminationStatus == 0, "\(output)")
+			return output.prefix(while: { $0 != ":" })
+		}
+		#expect(statuses.count(where: { $0 == "Updated" }) == 1)
+		#expect(statuses.count(where: { $0 == "Up to date" }) == 11)
+		#expect(try manager.contentsOfDirectory(atPath: root.path) == ["mac-ocr"])
+		#expect(try Data(contentsOf: file) == content)
+	}
+
 	@Test func managesOnlyMatchingSkills() throws {
 		let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 		defer { try? manager.removeItem(at: root) }
@@ -52,6 +81,8 @@ import Testing
 		let file = destination.appendingPathComponent("SKILL.md")
 		let install = ["skills", "--install", root.path]
 		let uninstall = ["skills", "--uninstall", root.path]
+		#expect(try TestSupport.run(uninstall).stderr.contains("Not installed:"))
+		#expect(!manager.fileExists(atPath: root.path))
 		#expect(try TestSupport.run(install).stderr.contains("Installed:"))
 		#expect(try TestSupport.run(install).stderr.contains("Up to date:"))
 		try "---\nname: mac-ocr\n---\nold".write(to: file, atomically: true, encoding: .utf8)
