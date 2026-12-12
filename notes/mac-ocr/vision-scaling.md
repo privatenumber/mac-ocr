@@ -6,7 +6,11 @@ The Swift [RecognizeTextRequest](https://developer.apple.com/documentation/visio
 
 ## Reproduce
 
-Measured 2026-12-13 on 12-core Apple Silicon with 64 GB RAM, macOS 27.0.1, Swift 6.4.2 and Node 26.13.0. Run from the repository root on macOS 15 or later. Build last because Node tests install a debug executable.
+Measured 2026-12-13 on 12-core Apple Silicon with 64 GB RAM, macOS 27.0.1, Swift 6.4.2 and Node 26.13.0. Run from the repository root on macOS 15 or later.
+
+Run `pnpm test:node`, `pnpm quality` and `pnpm build` one at a time in each checkout. Build last for release measurements. The [package scripts](../../package.json) copy debug and release executables to the same `bin/mac-ocr` path, and the release build runs `strip` there. SwiftPM's build lock does not cover these steps.
+
+In one overlapping build and Node test run, macOS killed four processes from the same Node parent at launch with `SIGKILL (Code Signature Invalid)`. The reports showed two executable UUIDs, and one reported `CODESIGNING`, code 2, `Invalid Page`. This points to a binary replacement during launch, but the reports cannot identify the exact write. Running `pnpm test:node` alone afterward passed all 78 tests.
 
 ```sh
 pnpm build

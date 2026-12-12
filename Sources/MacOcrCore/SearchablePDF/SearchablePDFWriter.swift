@@ -514,6 +514,30 @@ public enum SearchablePDF {
 		}
 	}
 
+	// Only the renderer uses the reopened document. Join it even if writing the current page fails.
+	static func withPagePrefetch<Pages: Sequence, Raster: Sendable>(
+		_ pages: Pages,
+		render: @escaping @Sendable (Int) async throws -> Raster,
+		write: (() async throws -> Raster?) async throws -> Void
+	) async throws where Pages.Element == Int {
+		try await withThrowingTaskGroup(of: Raster.self) { group in
+			var iterator = pages.makeIterator()
+			func startNext() {
+				guard let page = iterator.next() else { return }
+				group.addTask(priority: .userInitiated) {
+					try Task.checkCancellation()
+					return try await render(page)
+				}
+			}
+			startNext()
+			try await write {
+				let raster = try await group.next()
+				startNext()
+				return raster
+			}
+		}
+	}
+
 	private static func appendSource(
 		_ producer: PageProducer,
 		config: RenderConfig,
@@ -525,129 +549,103 @@ public enum SearchablePDF {
 	) async throws -> Int {
 		let collectDebug = debugContext != nil
 
-		switch producer {
-		case .pdf(let document, let reopen, _):
-			let pageCount = document.numberOfPages
-			let renderDocument = reopen()
-			let fallbackColorSpace = CGColorSpaceCreateDeviceRGB()
-
-			func startRender(planIndex: Int) -> Task<Unchecked<CGImage>, any Error>? {
-				guard let renderDocument, plans[planIndex].needsOCR else { return nil }
-				let doc = Unchecked(value: renderDocument)
-				let pageNumber = plans[planIndex].pageNumber
-				let pdfDpi = config.pdfDpi
-				return Task.detached(priority: .userInitiated) {
-					Unchecked(
-						value: try renderPDFPage(
-							document: doc.value,
-							pageIndex: pageNumber,
-							colorSpace: CGColorSpaceCreateDeviceRGB(),
-							requestedDpi: pdfDpi
-						))
-				}
+		func appendPage(_ plan: PagePlan, pageCount: Int, raster: CGImage?) async throws {
+			let result: RecognizedPage
+			if let raster {
+				result = try await recognize(
+					raster,
+					options: config.options,
+					ocrStrategy: config.ocrStrategy,
+					collectDebug: collectDebug,
+					onWarning: config.onWarning
+				)
+			} else {
+				result = skippedPage(strategy: config.ocrStrategy, reason: "existing-text-layer", collectDebug: collectDebug)
 			}
-
-			var prefetchIndex = plans.firstIndex { $0.needsOCR }
-			var prefetch = prefetchIndex.flatMap { startRender(planIndex: $0) }
-
-			onProgress?(0, pageCount)
-			for (index, plan) in plans.enumerated() {
-				try checkError()
-				let result: RecognizedPage
-				let ocrImage: DebugImageSize?
-				if plan.needsOCR {
-					let raster: CGImage
-					if let task = prefetch, prefetchIndex == index {
-						raster = try await task.value.value
-						prefetchIndex = plans[(index + 1)...].firstIndex { $0.needsOCR }
-						prefetch = prefetchIndex.flatMap { startRender(planIndex: $0) }
-					} else {
-						raster = try renderPDFPage(
-							document: document,
-							pageIndex: plan.pageNumber,
-							colorSpace: fallbackColorSpace,
-							requestedDpi: config.pdfDpi
-						)
-					}
-					ocrImage = collectDebug ? DebugImageSize(width: raster.width, height: raster.height) : nil
-					result = try await recognize(
-						raster,
-						options: config.options,
-						ocrStrategy: config.ocrStrategy,
-						collectDebug: collectDebug,
-						onWarning: config.onWarning
-					)
-				} else {
-					ocrImage = nil
-					result = skippedPage(strategy: config.ocrStrategy, reason: "existing-text-layer", collectDebug: collectDebug)
-				}
-
-				writePage(
-					mediaBox: plan.displayBox,
-					ocr: result.ocr,
-					into: context,
-					debugOverlay: debugContext?.writer.options.drawOverlay == true,
-					debugObservations: result.debug?.observations ?? []
-				) { context in
-					context.concatenate(plan.drawingTransform)
-					context.drawPDFPage(plan.page)
-				}
-				try checkError()
-				if let debugContext {
-					try debugContext.writer.write(
-						debugRecord(
-							context: debugContext,
-							sourcePage: plan.pageNumber,
-							sourcePageCount: pageCount,
-							outputPage: debugContext.outputPageOffset + index + 1,
-							outputPageCount: debugContext.outputPageCount ?? pageCount,
-							ocrImage: ocrImage,
-							mediaBox: plan.displayBox,
-							result: result
-						))
-				}
-				onProgress?(index + 1, pageCount)
-			}
-			return pageCount
-
-		case .image(let page):
-			try checkError()
-			onProgress?(0, 1)
-			let result = try await recognize(
-				page.image,
-				options: config.options,
-				ocrStrategy: config.ocrStrategy,
-				collectDebug: collectDebug,
-				onWarning: config.onWarning
-			)
 			writePage(
-				mediaBox: page.mediaBox,
+				mediaBox: plan.displayBox,
 				ocr: result.ocr,
 				into: context,
 				debugOverlay: debugContext?.writer.options.drawOverlay == true,
 				debugObservations: result.debug?.observations ?? []
 			) { context in
-				context.concatenate(
-					page.visiblePDFPage.getDrawingTransform(
-						.cropBox, rect: page.mediaBox, rotate: 0, preserveAspectRatio: false
-					))
-				context.drawPDFPage(page.visiblePDFPage)
+				context.concatenate(plan.drawingTransform)
+				context.drawPDFPage(plan.page)
 			}
 			try checkError()
 			if let debugContext {
 				try debugContext.writer.write(
 					debugRecord(
 						context: debugContext,
-						sourcePage: 1,
-						sourcePageCount: 1,
-						outputPage: debugContext.outputPageOffset + 1,
-						outputPageCount: debugContext.outputPageCount ?? 1,
-						ocrImage: DebugImageSize(width: page.image.width, height: page.image.height),
-						mediaBox: page.mediaBox,
+						sourcePage: plan.pageNumber,
+						sourcePageCount: pageCount,
+						outputPage: debugContext.outputPageOffset + plan.pageNumber,
+						outputPageCount: debugContext.outputPageCount ?? pageCount,
+						ocrImage: raster.map { DebugImageSize(width: $0.width, height: $0.height) },
+						mediaBox: plan.displayBox,
 						result: result
 					))
 			}
-			onProgress?(1, 1)
+			onProgress?(plan.pageNumber, pageCount)
+		}
+
+		switch producer {
+		case .pdf(let document, let reopen, _):
+			let pageCount = document.numberOfPages
+			let renderDocument = reopen().map { Unchecked(value: $0) }
+			let fallbackColorSpace = CGColorSpaceCreateDeviceRGB()
+			let pdfDpi = config.pdfDpi
+			let pages = plans.lazy.filter(\.needsOCR).map(\.pageNumber)
+			func writePages(nextRaster: () async throws -> Unchecked<CGImage>?) async throws {
+				onProgress?(0, pageCount)
+				for plan in plans {
+					try checkError()
+					let raster: CGImage?
+					if !plan.needsOCR {
+						raster = nil
+					} else if let prefetched = try await nextRaster() {
+						raster = prefetched.value
+					} else {
+						raster = try renderPDFPage(
+							document: document,
+							pageIndex: plan.pageNumber,
+							colorSpace: fallbackColorSpace,
+							requestedDpi: pdfDpi
+						)
+					}
+					try await appendPage(plan, pageCount: pageCount, raster: raster)
+				}
+			}
+			if let renderDocument {
+				try await withPagePrefetch(
+					pages,
+					render: { pageNumber in
+						Unchecked(
+							value: try renderPDFPage(
+								document: renderDocument.value,
+								pageIndex: pageNumber,
+								colorSpace: CGColorSpaceCreateDeviceRGB(),
+								requestedDpi: pdfDpi
+							))
+					}, write: writePages)
+			} else {
+				try await writePages { nil }
+			}
+			return pageCount
+
+		case .image(let page):
+			try checkError()
+			onProgress?(0, 1)
+			let plan = PagePlan(
+				page: page.visiblePDFPage,
+				pageNumber: 1,
+				displayBox: page.mediaBox,
+				drawingTransform: page.visiblePDFPage.getDrawingTransform(
+					.cropBox, rect: page.mediaBox, rotate: 0, preserveAspectRatio: false
+				),
+				needsOCR: true
+			)
+			try await appendPage(plan, pageCount: 1, raster: page.image)
 			return 1
 		}
 	}

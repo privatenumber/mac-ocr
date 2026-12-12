@@ -10,6 +10,50 @@ import Testing
 @Suite(.serialized) struct SearchablePDFTests {
 	private static let fixtures = EngineTestSupport.fixturesURL
 
+	@Test func aTallBoxCannotJoinTwoRows() {
+		func line(_ text: String, x: Double, y: Double, height: Double) -> Observation {
+			Observation(
+				text: text, confidence: 1, requestRevision: 1,
+				boundingBox: BoundingBox(x: x, y: y, width: 0.05, height: height), candidates: [])
+		}
+		let a = line("A", x: 0.3, y: 0, height: 0.03)
+		let b = line("B", x: 0.2, y: 0.006, height: 0.006)
+		let c = line("C", x: 0.1, y: 0.012, height: 0.01)
+		for input in [[a, b, c], [a, c, b], [b, a, c], [b, c, a], [c, a, b], [c, b, a]] {
+			#expect(SearchablePDF.readingOrder(input).map(\.text) == ["B", "C", "A"])
+		}
+	}
+
+	@Test func failedWriteJoinsNextRenderAndPreservesWriteError() async throws {
+		enum Failure: Error { case write, render }
+		let started = AsyncStream<Int>.makeStream()
+		let finished = AsyncStream<Bool>.makeStream()
+		do {
+			try await SearchablePDF.withPagePrefetch(
+				[1, 3],
+				render: { page in
+					if page == 1 { return page }
+					started.continuation.yield(page)
+					let blocked = AsyncStream<Void> { _ in }
+					for await _ in blocked {}
+					finished.continuation.yield(Task.isCancelled)
+					throw Failure.render
+				},
+				write: { next in
+					let first = try await next()
+					#expect(first == 1)
+					var iterator = started.stream.makeAsyncIterator()
+					#expect(await iterator.next() == 3)
+					throw Failure.write
+				})
+			Issue.record("Expected the write error")
+		} catch Failure.write {
+			finished.continuation.finish()
+			var iterator = finished.stream.makeAsyncIterator()
+			#expect(await iterator.next() == true)
+		}
+	}
+
 	private static func source(_ name: String) -> ImageSource {
 		.file(fixtures.appendingPathComponent(name).path)
 	}

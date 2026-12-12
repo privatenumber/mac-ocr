@@ -182,12 +182,7 @@ extension SearchablePDF {
 			}
 		}
 
-		let sorted = accepted.map(\.observation).sorted { lhs, rhs in
-			if abs(lhs.boundingBox.y - rhs.boundingBox.y) > 0.01 {
-				return lhs.boundingBox.y < rhs.boundingBox.y
-			}
-			return lhs.boundingBox.x < rhs.boundingBox.x
-		}
+		let sorted = readingOrder(accepted.map(\.observation))
 		let debug: DebugRecognizedPage?
 		if collectDebug {
 			let recognition = debugRecognition(
@@ -205,6 +200,28 @@ extension SearchablePDF {
 			ocr: OCRResult(text: sorted.map(\.text).joined(separator: "\n"), observations: sorted),
 			debug: debug
 		)
+	}
+
+	static func readingOrder(_ observations: [Observation]) -> [Observation] {
+		var ordered = observations.sorted {
+			$0.boundingBox.y + $0.boundingBox.height < $1.boundingBox.y + $1.boundingBox.height
+		}
+		var end = ordered.count
+		while end > 0 {
+			// All boxes in a row must share a horizontal line. Pairwise overlap
+			// is not transitive, so it cannot be part of a sort predicate.
+			var start = end - 1
+			var top = ordered[start].boundingBox.y
+			while start > 0 {
+				let box = ordered[start - 1].boundingBox
+				guard box.y + box.height > top else { break }
+				top = max(top, box.y)
+				start -= 1
+			}
+			ordered[start..<end].sort { $0.boundingBox.x < $1.boundingBox.x }
+			end = start
+		}
+		return ordered
 	}
 
 	private static func crop(_ image: CGImage, to partition: BoundingBox) -> CGImage? {
@@ -485,12 +502,12 @@ extension SearchablePDF {
 	}
 
 	private static func isDuplicate(_ lhs: Observation, _ rhs: Observation) -> Bool {
+		guard intersectionOverUnion(lhs.boundingBox, rhs.boundingBox) >= 0.5
+			|| intersectionOverSmallerArea(lhs.boundingBox, rhs.boundingBox) >= 0.6
+		else { return false }
 		let lhsText = lhs.text.trimmingCharacters(in: .whitespacesAndNewlines)
 		let rhsText = rhs.text.trimmingCharacters(in: .whitespacesAndNewlines)
-		let textOverlaps = lhsText == rhsText || lhsText.contains(rhsText) || rhsText.contains(lhsText)
-		guard textOverlaps else { return false }
-		if intersectionOverUnion(lhs.boundingBox, rhs.boundingBox) >= 0.5 { return true }
-		return intersectionOverSmallerArea(lhs.boundingBox, rhs.boundingBox) >= 0.6
+		return lhsText == rhsText || lhsText.contains(rhsText) || rhsText.contains(lhsText)
 	}
 
 	private static func score(_ observation: Observation) -> Double {
