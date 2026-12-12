@@ -188,4 +188,12 @@ Options mirror the CLI flags (like `{ fast: true }` above), plus an `AbortSignal
 
 ## Agent Skills
 
-The package bundles an [agent skill](https://agentskills.io) covering the CLI and Node API — set up [`skills-npm`](https://github.com/antfu/skills-npm) in your project and coding agents discover it automatically.
+The CLI bundles an [agent skill](https://agentskills.io) covering both the CLI and Node API.
+
+```sh
+mac-ocr skills                   # Read the skill
+mac-ocr skills --install claude  # Install for Claude in this project
+mac-ocr skills -i               # Choose agents interactively
+```
+
+See [installation options](docs/CLI.md#skills) for global installs, custom directories, and removal. For automatic discovery from project dependencies, set up [`skills-npm`](https://github.com/antfu/skills-npm).

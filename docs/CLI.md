@@ -1,6 +1,6 @@
 # CLI reference
 
-`mac-ocr` has one default action (OCR) and two subcommands (`searchable-pdf` and `languages`).
+`mac-ocr` runs OCR by default. Other commands are [`searchable-pdf`](#searchable-pdf), [`languages`](#languages), and [`skills`](#skills).
 
 ```
 mac-ocr <inputs...> [ocr options]          # recognize text (default)
@@ -231,6 +231,27 @@ List the recognition languages Vision supports on this macOS version (BCP-47 cod
 mac-ocr languages           # accurate recognizer
 mac-ocr languages --fast    # fast recognizer's set
 ```
+
+## skills
+
+`mac-ocr skills` prints the bundled `SKILL.md` and lists any other bundled files. Pass a relative path from the list to read just that file. The standalone binary includes the skill.
+
+```sh
+mac-ocr skills SKILL.md
+mac-ocr skills --install                     # Detect the calling agent
+mac-ocr skills --install claude              # ./.claude/skills/mac-ocr
+mac-ocr skills --install claude -g           # ~/.claude/skills/mac-ocr
+mac-ocr skills --install ./skills            # ./skills/mac-ocr
+mac-ocr skills --install claude --install codex
+mac-ocr skills -i                            # Choose agents in a terminal
+mac-ocr skills --uninstall claude
+```
+
+Install and uninstall use the current directory by default. `-g` (`--global`) uses your home directory. Claude uses `.claude/skills`, or `$CLAUDE_CONFIG_DIR/skills` for global installs when set. `agents`, `amp`, `codex`, `copilot`, `cursor`, `gemini`, `goose`, `opencode`, and `pi` share `.agents/skills`. A directory path sets the destination directly and cannot be combined with `-g`.
+
+Without a target, `--install` and `--uninstall` check `AI_AGENT` first, then agent-specific environment variables if `AI_AGENT` is unset. Use `-i` (`--interactive`) to choose agents instead. It requires a terminal and defaults to installation.
+
+Installation copies the skill once per destination. Reinstalling skips identical copies and replaces the entire `mac-ocr` directory when its contents differ, including local edits. Both actions require an existing directory to identify itself as `mac-ocr` in `SKILL.md`. Installation refuses a symlink at the destination. Uninstall removes the link itself. Status messages go to stderr.
 
 ## Exit codes
 

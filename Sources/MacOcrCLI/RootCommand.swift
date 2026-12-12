@@ -36,7 +36,8 @@ public struct MacOcr: AsyncParsableCommand {
 			mac-ocr menu.jpg -l ja-JP -l en-US
 
 			Other actions: `searchable-pdf` adds a selectable text layer to a PDF or \
-			image; `languages` lists supported recognition languages. Run \
+			image; `languages` lists supported recognition languages; `skills` \
+			reads or installs the bundled agent skill. Run \
 			`mac-ocr <subcommand> --help` for details.
 			""",
 		version: macOcrVersion,
@@ -44,6 +45,7 @@ public struct MacOcr: AsyncParsableCommand {
 			OCRCommand.self,
 			SearchablePDFCommand.self,
 			LanguagesCommand.self,
+			SkillsCommand.self,
 		],
 		defaultSubcommand: OCRCommand.self
 	)
