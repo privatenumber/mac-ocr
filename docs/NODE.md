@@ -188,7 +188,7 @@ Each module instance has independent limits:
 
 Calls that exceed either queue limit or the stream limit reject with `MacOcrError` code `queue_capacity_exceeded`. For large batches, limit the number of calls in flight and pass file paths when possible.
 
-On Apple Silicon, macOS may need to compile recognition models on first use. Starting several workers at once can repeat that work. If your first batch is slow and the inputs use the same recognition settings, try awaiting `ocr()` for one small image from the batch before submitting the rest.
+On Apple Silicon, macOS may need to compile recognition models on first use. Starting several workers at once can repeat that work. If your first batch is slow, try awaiting `ocr()` for one small image from the batch before submitting the rest. Use the same recognition settings as the batch. A call with `fast: true` may leave the default recognizer cold.
 
 ## Runtime behavior
 

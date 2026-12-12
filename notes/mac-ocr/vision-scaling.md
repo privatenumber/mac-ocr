@@ -135,7 +135,7 @@ For each cold trial, copy `bin/mac-ocr` to a new temporary executable and run `c
 | Cold, all at once | 93.50, 111.70, 129.50, 147.27 | 147.27 | 12 |
 | Warm, all at once | 0.26, 0.26, 0.27, 0.27 | 6.60 | 0 |
 
-Running `"$copy" Tests/fixtures/hello.png` directly took 44.56 s with three compilations, then 0.14 s with none. A fresh signing identifier reproduced the cold behavior here. This does not establish how macOS keys or evicts compiled models, or how often users encounter it.
+Running `"$copy" Tests/fixtures/hello.png` directly took 44.56 s with three compilations, then 0.14 s with none. These trials changed both the filename and the signing identifier. [Separate controls](#model-reuse-across-cli-upgrades) show why that matters.
 
 For homogeneous batches, starting with one small image can avoid duplicate work. Keep this a caller choice: gating the [worker pool](../../src/service.ts) on the first result would let a slow or stalled document block unrelated calls even when the models are warm. The [concurrency tests](../../Tests/specs/concurrency.ts) require progress while other workers are blocked.
 
@@ -145,3 +145,47 @@ To check another burst, run this immediately afterward and restrict the time win
 /usr/bin/log show --last 5m --style compact --predicate \
   '(process == "ANECompilerService" AND (eventMessage CONTAINS "compilation of network" OR eventMessage CONTAINS "Dram Required")) OR (process == "mac-ocr" AND eventMessage CONTAINS "assetsForQuery")'
 ```
+
+## Model reuse across CLI upgrades
+
+Keep the executable name and signing identifier stable. On the Mac above, changing the install directory or alternating the published v1.2.1 and candidate binaries did not force recompilation. Changing the executable name or switching between signing identifiers under one name did. These observations describe reuse, not the internal cache key or proof that macOS deleted a particular file.
+
+### Controls
+
+Measured 2026-12-13 with the release build from the scheduling benchmark. Each invocation started a separate CLI process on `Tests/fixtures/hello.png` and returned `Hello World`. Time each command with `/usr/bin/time -p` and compare its interval with the compiler log above. Use `codesign -dv --verbose=4 "$copy"` to compare `Identifier` and `CDHash` (the code directory hash).
+
+| Change from a warm executable | Elapsed seconds | Network compilations |
+| --- | ---: | ---: |
+| Copy to a different directory, same filename and signature | 0.24 | 0 |
+| Copy under a fresh filename, same signature | 44.56 | 3 |
+| Use that second name in another directory, same signature | 0.40 | 0 |
+| Alternate signing identifiers A, B, A, B, A under the first name | 0.17, 46.81, 46.57, 44.98, 45.95 | 0, 3, 3, 3, 3 |
+
+For the alternating test, copy one binary into two directories under the same name. Sign each copy with a different UUID as above, then warm A and run the sequence. Between the last B and A, the second filename with A's signature still took only 0.14 s. This argues against a machine-wide cache flush. Signing also changes the hash, so test a real upgrade before attributing misses to every binary change.
+
+### Published package versus candidate
+
+Extract `package/bin/mac-ocr` from the [v1.2.1 tarball](https://registry.npmjs.org/mac-ocr/-/mac-ocr-1.2.1.tgz). Both it and `bin/mac-ocr` had identifier `mac-ocr` but different hash prefixes (`6231fa96` and `acee537c`). Alternating candidate, published, candidate, published, candidate under `mac-ocr` took 0.15, 0.53, 0.13, 0.11 and 0.13 s with no compilations. Both builds had run on this machine before.
+
+To rule out two independently warm builds, start with a fresh shared filename. Set `published` to the extracted executable. Use a new directory for each invocation to simulate separate installs.
+
+```sh
+name="u$(uuidgen | cut -c1-8)"
+for source in "$published" bin/mac-ocr "$published" bin/mac-ocr; do
+  copy="$(mktemp -d)/$name"
+  cp "$source" "$copy"
+  /usr/bin/time -p "$copy" Tests/fixtures/hello.png
+done
+```
+
+The first published run took 42.37 s with three compilations. The candidate took 0.54 s, then the published and candidate copies took 0.18 and 0.21 s. None of the last three compiled. A different hash alone did not force a miss in this pair.
+
+### Recognition settings and frequency
+
+With another fresh filename, `"$copy" Tests/fixtures/hello.png --fast` took 0.17 s. The first default call still took 45.47 s with three compilations. The next 100 default launches (`for i in {1..100}; do /usr/bin/time -p "$copy" Tests/fixtures/hello.png; done`) took 0.13 to 0.19 s each with no compilations. After warming the default recognizer in the upgrade test, `-l en-US`, `-l ja-JP` and a second `-l ja-JP` took 0.13, 0.22 and 0.24 s with no compilations. An English greeting does not test recognition of Japanese documents. Keep the [dense fixture warm-up](./cross-process-vision-concurrency.md) for mixed workloads.
+
+[Apple's Core ML team](https://developer.apple.com/videos/play/wwdc2023/10049/?time=693) describes specialized assets tied to the **model's** path and configuration, intended to survive app launches and reboots. Apple lists low disk space, system updates and deleting or changing the compiled model as reasons for eviction. The [Vision engine](../../Sources/MacOcrCore/Engines/OCREngine.swift) submits `VNRecognizeTextRequest` rather than loading a Core ML model itself. Apple's explanation does not specify Vision's executable identity rules. We did not test reboots, disk pressure or OS updates.
+
+[WhisperKit v1.1.1](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/WhisperKit.swift#L90-L98) makes prewarming optional. A [WhisperKit report](https://github.com/argmaxinc/argmax-oss-swift/issues/304) distinguishes repeated slow Xcode launches from fast TestFlight relaunches. Neither gives a rate for Vision CLI users. The 100 launches cover 14 seconds on one machine. Estimating user frequency requires observations across independent installs, machines and OS updates, with compiler traces to distinguish misses from slow documents.
+
+Keep [batch staging optional](../../docs/NODE.md#concurrency). A persistent "warmed" flag could outlive the OS cache, and warming at install time would run recognition even for callers who only use the fast recognizer. Revisit automatic staging if representative traces show frequent duplicate compilation and the scheduler can still make progress when the first input stalls.

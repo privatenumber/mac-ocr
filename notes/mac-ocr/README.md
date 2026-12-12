@@ -9,4 +9,4 @@ Project policy, architecture experiments, and evaluated alternatives for `mac-oc
 | [embedded-skill.md](./embedded-skill.md) | How the standalone binary gets the skill and its file index |
 | [macos-compatibility.md](./macos-compatibility.md) | How to check the deployment target of each architecture before publishing |
 | [streaming-memory.md](./streaming-memory.md) | Why the OCR service yields between pages and how to check memory growth |
-| [vision-scaling.md](./vision-scaling.md) | Recognition differences, warm latency and the cost of concurrent OCR workers |
+| [vision-scaling.md](./vision-scaling.md) | Recognition differences, worker throughput, cold starts and model reuse across CLI upgrades |
