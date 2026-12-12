@@ -150,9 +150,9 @@ Check each page as it's recognized, without waiting for the entire contract:
 import { streamOcr } from 'mac-ocr'
 
 for await (const page of streamOcr('contract.pdf')) {
-  if (page.text.toLowerCase().includes('cancellation')) {
-    console.log(`Page ${page.page}`)
-  }
+    if (page.text.toLowerCase().includes('cancellation')) {
+        console.log(`Page ${page.page}`)
+    }
 }
 ```
 
