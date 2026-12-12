@@ -152,7 +152,11 @@ enum TestSupport {
 				continue
 			}
 
-			output.replaceSubrange(range, with: String(format: "%.1f", value))
+			// Vision can return 0.05000000025 for a box at x = 0.05.
+			// Remove subpixel noise before rounding ties to the snapshot precision.
+			let stable = (value * 1_000_000).rounded() / 1_000_000
+			let tenths = (stable * 10).rounded(.toNearestOrEven) / 10
+			output.replaceSubrange(range, with: String(format: "%.1f", tenths))
 		}
 
 		return output
