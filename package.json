@@ -49,7 +49,7 @@
 		"test:node": "swift build && mkdir -p bin && cp .build/debug/mac-ocr bin/mac-ocr && node Tests/index.ts",
 		"quality": "swift build && mkdir -p bin && cp .build/debug/mac-ocr bin/mac-ocr && node Tests/quality/run.ts",
 		"prepare": "skills-npm",
-		"prepack": "pnpm build && clean-pkg-json"
+		"prepack": "pnpm build && bash scripts/verify-binary.sh && clean-pkg-json"
 	},
 	"os": [
 		"darwin"

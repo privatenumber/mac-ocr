@@ -48,7 +48,7 @@ jobs:
         run: pnpm build
 
       - name: Verify binary
-        run: bin/mac-ocr --version
+        run: bash scripts/verify-binary.sh
 
       - name: Release
         env:
