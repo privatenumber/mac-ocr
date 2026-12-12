@@ -1,6 +1,6 @@
 ---
 name: mac-ocr
-description: Run the `mac-ocr` macOS CLI (or its Node.js API) to recognize text in images and PDFs, or to create a searchable PDF (from a scanned PDF or an image) with an invisible selectable text layer. Use when asked to OCR, extract, or read text from an image or PDF, stream text from a large PDF page by page, make a scanned PDF searchable/selectable, or convert an image (PNG, JPEG, HEIC, …) into a searchable PDF — on-device via Apple's Vision framework (no cloud, no API key). Prefer it over sending images to a multimodal model when you need fast, accurate, local, cheap text extraction. Covers the default OCR action (text/Markdown/JSON/JSONL output, batching, stdin, URLs, languages, regions, encrypted-PDF passwords), the `searchable-pdf` and `languages` subcommands, and the Node API (`ocr`, `ocr.pages`, `createSearchablePdf`, `supportedLanguages`). macOS only; not for editing or replacing a PDF's existing text.
+description: Run the `mac-ocr` macOS CLI (or its Node.js API) to recognize text in images and PDFs, or to create a searchable PDF (from a scanned PDF or an image) with an invisible selectable text layer. Use when asked to OCR, extract, or read text from an image or PDF, stream text from a large PDF page by page, make a scanned PDF searchable/selectable, or convert an image (PNG, JPEG, HEIC, …) into a searchable PDF — on-device via Apple's Vision framework (no cloud, no API key). Prefer it over sending images to a multimodal model when you need fast, accurate, local, cheap text extraction. Covers the default OCR action (text/Markdown/JSON/JSONL output, batching, stdin, URLs, languages, regions, encrypted-PDF passwords), the `searchable-pdf` and `languages` subcommands, and the Node API (`ocr`, `streamOcr`, `createSearchablePdf`, `supportedLanguages`). macOS only; not for editing or replacing a PDF's existing text.
 ---
 
 # mac-ocr
@@ -126,25 +126,32 @@ mac-ocr languages --fast    # fast recognizer's set
 
 ## Node.js API
 
-The package also exposes a typed, promise-based API (`import { ocr, createSearchablePdf, supportedLanguages } from 'mac-ocr'`) backed by the bundled binary. Byte APIs accept Buffer/Uint8Array/ArrayBuffer. Use the `createSearchablePdf` object overload for local file-to-file PDF output.
+Use paths, `file:` URL objects, or complete image/PDF bytes. Prefer paths for large files. Keep bytes unchanged until processing finishes.
 
 ```ts
-const { text, observations } = await ocr(bytes)          // single image or single-page PDF
-for await (const page of ocr.pages(pdfBytes)) { /* … */ } // stream multi-page PDF
-const pages = await Array.fromAsync(ocr.pages(pdfBytes))  // …or collect → OcrResult[]
-const pdf = await createSearchablePdf(bytes)                    // → Uint8Array (PDF bytes)
-await createSearchablePdf({ inputPath: 'scan.pdf', outputPath: 'output/scan.ocr.pdf' }) // → void
-const langs = await supportedLanguages()                  // → string[] (ocr + createSearchablePdf)
+import { ocr, streamOcr, markdown, textRegions, createSearchablePdf } from 'mac-ocr'
+
+const text = await ocr('receipt.jpg')
+const article = await ocr('article.pdf', { format: markdown() })
+
+const format = textRegions({ includeWordBounds: true, alternatives: 2 })
+const [page] = await ocr('receipt.jpg', { format })
+for (const region of page.regions) {
+    console.log(region.text, region.confidence, region.bounds)
+}
+
+for await (const { inputIndex, page, text } of streamOcr(['cover.png', 'book.pdf'])) {
+    console.log(inputIndex, page, text)
+}
+
+await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'combined.pdf' })
 ```
 
-- `ocr()` throws if given a multi-page PDF — use `ocr.pages()`.
-- Main-thread `ocr()` calls run one at a time. Avoid an unbounded `Promise.all()` burst, and keep input bytes unchanged until each call settles.
-- Options mirror the CLI: `fast`, `languages`, `confidence`, `customWords`, `languageCorrection` (default true), `minTextHeight`, `maxCandidates` (ocr only), `regionOfInterest` (`{x,y,width,height}` | `[x,y,width,height]` | `"x,y,w,h"`), `pdfDpi`, `ocrStrategy`, `imageQuality`, `imagePageDpi`, and `imageDownsampleDpi` (searchable PDF only), `password`, `signal` (AbortSignal).
-- Failures throw `MacOcrError` with `.kind` (`'usage'`, `'runtime'`, `'unavailable'`, …) and `.stderr`.
+`ocr()` joins pages with a blank line. `markdown()` requires macOS 26 or later and accurate recognition. `textRegions()` returns pages with normalized top-left bounds. Use `streamOcr()` for a large PDF or an async iterable of documents. Each item is a complete document, not a byte chunk. `inputIndex` starts at zero and `page` starts at one.
 
 ### File-backed PDF output
 
-Prefer `createSearchablePdf({ inputPath, outputPath, ...options })` when input and output are local files. Both paths are required; recognition/PDF options and `signal` belong in the same object. It returns `Promise<void>` after finalization, closure, and atomic publication. Do not supply a second options argument or combine byte and file modes. Paths are literal and relative to the calling process's working directory: no URL, stdin/stdout sentinel, directory-output shorthand, or template interpretation. It rejects normalized identical paths and existing symlink/hard-link aliases; do not concurrently replace either path during the call.
+Pass `{ output }` to write a literal file and resolve with `void`. Omit it for PDF bytes. Input and output must refer to different files, including symlinks and hard links. Do not replace either during processing.
 
 All CLI file destinations, ordinary and merged, and the Node file API avoid retaining the complete encoded output PDF in an application-owned memory buffer. Local PDFs open through a file-backed document; unchanged single PDFs copy byte-for-byte. Page plans/references, rendering, Vision, and framework caches still use memory. Do not claim constant memory, bounded RSS, or zero-copy. The bytes API and CLI stdout buffer output; stdin/URL inputs are not streamed. Rewriting still drops annotations, outlines, and metadata as described above.
 

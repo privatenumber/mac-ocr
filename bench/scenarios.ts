@@ -3,7 +3,9 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { createFixture } from 'fs-fixture';
 import spawn from 'nano-spawn';
-import { createSearchablePdf, ocr, type SearchablePdfOptions } from '../src/index.ts';
+import {
+	createSearchablePdf, ocr, streamOcr, textRegions, type SearchablePdfOptions,
+} from '../src/index.ts';
 import {
 	binaryPath,
 	fixturesDirectory,
@@ -22,8 +24,8 @@ export const measureSequentialOcr = async (
 		const callStart = performance.now();
 		const result = await ocr(documentPhoto);
 		latencies.push(performance.now() - callStart);
-		if (!result.text.includes('Hello World')) {
-			throw new Error(`Unexpected sequential OCR text: ${JSON.stringify(result.text)}`);
+		if (!result.includes('Hello World')) {
+			throw new Error(`Unexpected sequential OCR text: ${JSON.stringify(result)}`);
 		}
 	}
 	const totalMs = performance.now() - start;
@@ -77,7 +79,7 @@ export const measureBurstOcr = async (
 	const start = performance.now();
 	const results = await Promise.all(
 		schedule.map(async (item) => {
-			const result = await ocr(item.bytes);
+			const [result] = await ocr(item.bytes, { format: textRegions() });
 			const rss = process.memoryUsage.rss();
 			if (rss > maxNodeRss) {
 				maxNodeRss = rss;
@@ -116,13 +118,13 @@ export const measurePagesStream = async (
 ): Promise<ScenarioResult> => {
 	const start = performance.now();
 	const runs = await Promise.all(
-		Array.from({ length: count }, () => Array.fromAsync(ocr.pages(multipagePdf))),
+		Array.from({ length: count }, () => Array.fromAsync(streamOcr(multipagePdf))),
 	);
 	const totalMs = performance.now() - start;
 
 	for (const pages of runs) {
 		if (pages.length !== 3 || !pages[0]?.text.includes('Page One') || !pages[2]?.text.includes('Page Three')) {
-			throw new Error(`Unexpected ocr.pages() result: ${pages.map(page => page.text).join(' | ')}`);
+			throw new Error(`Unexpected streamOcr() result: ${pages.map(page => page.text).join(' | ')}`);
 		}
 	}
 
@@ -147,7 +149,7 @@ export const measureSearchablePdf = async (
 	const runBytesCase = async (
 		name: string,
 		bytes: Buffer,
-		options?: SearchablePdfOptions,
+		options?: Omit<SearchablePdfOptions, 'output'>,
 	) => {
 		const start = performance.now();
 		const pdf = await createSearchablePdf(bytes, options);
@@ -173,9 +175,8 @@ export const measureSearchablePdf = async (
 	const outputPath = fixture.getPath('document-photo.ocr.pdf');
 	const inputPath = path.join(fixturesDirectory, 'document-photo.png');
 	const start = performance.now();
-	await createSearchablePdf({
-		inputPath,
-		outputPath,
+	await createSearchablePdf(inputPath, {
+		output: outputPath,
 	});
 	const totalMs = performance.now() - start;
 	const stat = await fs.stat(outputPath);

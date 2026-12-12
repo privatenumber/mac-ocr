@@ -1,11 +1,27 @@
 import { describe, test, expect } from 'manten';
 import { createFixture } from 'fs-fixture';
-import { createSearchablePdf, MacOcrError } from '../../src/index.ts';
+import { createSearchablePdf, MacOcrError, ocr } from '../../src/index.ts';
 import { fixtureData } from '../utils.ts';
 
 const pdfHeader = (bytes: Uint8Array): string => Buffer.from(bytes.subarray(0, 5)).toString('utf8');
 
 await describe('createSearchablePdf', () => {
+	test('merges paths and bytes in order into a literal file', async () => {
+		await using fixture = await createFixture({});
+		const output = fixture.getPath('[name].pdf');
+		const image = fixtureData('hello.png');
+		await createSearchablePdf(image, { output });
+		expect(await ocr(output)).toBe('Hello World');
+		const pdf = new URL('../fixtures/multipage.pdf', import.meta.url);
+		await createSearchablePdf([image, pdf], { output });
+		expect(await ocr(output)).toBe('Hello World\n\nPage One\n\nPage Two\n\nPage Three');
+		const original = await fixture.readFile('[name].pdf');
+		await expect(createSearchablePdf([image, output], { output })).rejects.toThrow(TypeError);
+		await expect(createSearchablePdf([image, Buffer.from('invalid')], { output }))
+			.rejects.toMatchObject({ kind: 'runtime' });
+		expect(await fixture.readFile('[name].pdf')).toStrictEqual(original);
+	});
+
 	test('produces a PDF from an image', async () => {
 		const pdf = await createSearchablePdf(fixtureData('hello.png'));
 		expect(pdf).toBeInstanceOf(Uint8Array);
@@ -39,18 +55,16 @@ await describe('createSearchablePdf', () => {
 		await using fixture = await createFixture({ '--scan [image].png': original });
 		const input = fixture.getPath('--scan [image].png');
 		const output = fixture.getPath('nested/[name] output.pdf');
-		expect(await createSearchablePdf({
-			inputPath: input,
-			outputPath: output,
+		expect(await createSearchablePdf(input, {
+			output,
 			ocrStrategy: 'standard',
 		})).toBeUndefined();
 		expect(pdfHeader(await fixture.readFile('nested/[name] output.pdf'))).toBe('%PDF-');
 		expect(await fixture.readFile('--scan [image].png')).toStrictEqual(original);
 		await fixture.writeFile('nested/[name] output.pdf', 'previous output');
 		await fixture.writeFile('invalid.png', 'invalid');
-		await expect(createSearchablePdf({
-			inputPath: fixture.getPath('invalid.png'),
-			outputPath: output,
+		await expect(createSearchablePdf(fixture.getPath('invalid.png'), {
+			output,
 		})).rejects.toMatchObject({ kind: 'runtime' });
 		expect(await fixture.readFile('nested/[name] output.pdf', 'utf8')).toBe('previous output');
 		expect(await fixture.readdir('nested')).toStrictEqual(['[name] output.pdf']);

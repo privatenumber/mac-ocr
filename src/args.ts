@@ -47,8 +47,7 @@ export const serializeRegionOfInterest = (roi: RegionOfInterest): string => {
 };
 
 /**
- * Map the shared + OCR options to CLI flags. `createSearchablePdf` simply
- * never sets `maxCandidates`. `password` is deliberately NOT mapped to
+ * Map the shared + OCR options to CLI flags. `password` is deliberately NOT mapped to
  * `--password` — argv is visible to every user on the machine via `ps`.
  * One-shot calls use `MAC_OCR_PDF_PASSWORD`; shared-service calls send the
  * password inside their framed stdin request.
@@ -77,8 +76,16 @@ export const buildArgs = (options?: OcrOptions): string[] => {
 	if (options?.minTextHeight !== undefined) {
 		args.push('--min-text-height', String(options.minTextHeight));
 	}
-	if (options?.maxCandidates !== undefined) {
-		args.push('--max-candidates', String(options.maxCandidates));
+	if (options?.format?.type === 'markdown') {
+		args.push('--format', 'markdown');
+	} else if (options?.format?.type === 'textRegions') {
+		const alternatives = options.format.alternatives ?? 0;
+		if (!Number.isInteger(alternatives) || alternatives < 0 || alternatives > 9) {
+			throw new RangeError('alternatives must be an integer from 0 to 9');
+		}
+		args.push('--max-candidates', String(alternatives + 1));
+	} else if (options?.format !== undefined) {
+		throw new TypeError('Expected markdown() or textRegions()');
 	}
 	if (options?.regionOfInterest !== undefined) {
 		args.push('--roi', serializeRegionOfInterest(options.regionOfInterest));

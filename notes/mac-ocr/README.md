@@ -6,3 +6,4 @@ Project policy, architecture experiments, and evaluated alternatives for `mac-oc
 | --- | --- |
 | [cross-process-vision-concurrency.md](./cross-process-vision-concurrency.md) | Rejected evaluation of a per-user `flock` slot limiter across independent `mac-ocr` processes |
 | [document-recognition-markdown.md](./document-recognition-markdown.md) | Evaluation of macOS 26+ `RecognizeDocumentsRequest` and why it ships as `--format markdown` |
+| [streaming-memory.md](./streaming-memory.md) | Why the OCR service yields between pages and how to check memory growth |

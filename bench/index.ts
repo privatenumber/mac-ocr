@@ -107,10 +107,10 @@ const [hello, empty, documentPhoto, scannedPdf, multipagePdf, binarySha256] = aw
 ]);
 
 // Warm macOS Vision model caches and the main-thread Node OCR path before timing.
-// Subprocess scenarios (ocr.pages, searchable-pdf, CLI) still include process startup.
+// Subprocess scenarios (streamOcr, searchable-pdf, CLI) still include process startup.
 const warmup = await ocr(hello);
-if (!warmup.text.includes('Hello World')) {
-	throw new Error(`Warmup OCR failed: ${JSON.stringify(warmup.text)}`);
+if (!warmup.includes('Hello World')) {
+	throw new Error(`Warmup OCR failed: ${JSON.stringify(warmup)}`);
 }
 
 const scenarios: ScenarioResult[] = [

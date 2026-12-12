@@ -3,7 +3,6 @@ import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createFixture } from 'fs-fixture';
 import type * as WrapperApiModule from '../src/index.ts';
-import type * as OcrModule from '../src/ocr.ts';
 import type * as ServiceModule from '../src/service.ts';
 
 export const fixtureData = (name: string): Buffer => fs.readFileSync(
@@ -22,7 +21,6 @@ export const processExists = (pid: number): boolean => {
 const sourceDirectory = fileURLToPath(new URL('../src', import.meta.url));
 
 type WrapperApi = typeof WrapperApiModule;
-type OneShotOcr = typeof OcrModule.ocrSingleProcess & Pick<typeof WrapperApiModule.ocr, 'pages'>;
 type ServiceApi = typeof ServiceModule;
 
 /**
@@ -40,7 +38,6 @@ type ServiceApi = typeof ServiceModule;
  */
 export const importWrapper = async (
 	shim?: string,
-	options: { service?: boolean } = {},
 ) => {
 	const fixture = await createFixture(
 		shim === undefined ? {} : { 'bin/mac-ocr': shim },
@@ -49,19 +46,10 @@ export const importWrapper = async (
 	if (shim !== undefined) {
 		await fs.promises.chmod(fixture.getPath('bin/mac-ocr'), 0o755);
 	}
-	const [apiModule, ocrModule, serviceApi] = await Promise.all([
+	const [api, serviceApi] = await Promise.all([
 		import(pathToFileURL(fixture.getPath('src/index.ts')).href) as Promise<WrapperApi>,
-		import(pathToFileURL(fixture.getPath('src/ocr.ts')).href) as Promise<typeof OcrModule>,
 		import(pathToFileURL(fixture.getPath('src/service.ts')).href) as Promise<ServiceApi>,
 	]);
-	const api: WrapperApi = options.service
-		? apiModule
-		: {
-			...apiModule,
-			ocr: Object.assign(ocrModule.ocrSingleProcess, {
-				pages: apiModule.ocr.pages,
-			}) as OneShotOcr,
-		};
 	return {
 		api,
 		serviceApi,

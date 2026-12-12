@@ -148,46 +148,37 @@ See [docs/CLI.md](docs/CLI.md) for the full reference — every command and flag
 
 ## Node.js API
 
-The same package exposes a typed, promise-based API that wraps the binary. Inputs are image or PDF **bytes** — read files or fetch URLs in your own code and pass the bytes:
+Pass a local path, a `file:` URL object, or image/PDF bytes. `ocr()` returns the whole document as a string. For large collections, `streamOcr()` accepts an iterable or async iterable and yields one page at a time.
 
 ```sh
 npm install mac-ocr
 ```
 
 ```ts
-import fs from 'node:fs/promises'
 import {
-    ocr, createSearchablePdf, supportedLanguages
+    ocr, streamOcr, markdown, textRegions, createSearchablePdf
 } from 'mac-ocr'
 
-// Recognize text in an image or single-page PDF
-const result = await ocr(await fs.readFile('receipt.jpg'))
-console.log(result.text)
-for (const { text, confidence, boundingBox } of result.observations) { /* … */ }
+const text = await ocr('receipt.jpg')
+const article = await ocr('article.pdf', { format: markdown() })
 
-// Multi-page PDF: stream pages as they finish…
-for await (const page of ocr.pages(await fs.readFile('book.pdf'))) {
-    console.log(page.page, '/', page.pageCount, page.text)
-}
-// …or collect the whole thing into an array
-const pages = await Array.fromAsync(ocr.pages(await fs.readFile('book.pdf')))
-
-// Build a searchable PDF (returns the PDF bytes)
-const pdf = await createSearchablePdf(await fs.readFile('scan.pdf'), { fast: true })
-await fs.writeFile('scan.ocr.pdf', pdf)
-
-// Local file-to-file output (returns void; uses the same PDF options)
-await createSearchablePdf({
-    inputPath: 'scan.pdf',
-    outputPath: 'output/scan.ocr.pdf',
-    fast: true
+const format = textRegions({
+    includeWordBounds: true,
+    alternatives: 2
 })
+const [page] = await ocr('receipt.jpg', { format })
+for (const region of page.regions) {
+    console.log(region.text, region.confidence, region.bounds)
+}
 
-// Recognition languages supported on this macOS version
-const languages = await supportedLanguages()
+for await (const { inputIndex, page, text } of streamOcr(['cover.png', 'book.pdf'])) {
+    console.log(inputIndex, page, text)
+}
+
+await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'combined.pdf' })
 ```
 
-The `createSearchablePdf` file overload requires both paths and takes recognition options and `signal` in the same object. It treats paths literally, relative to the calling process's working directory. It rejects input/output aliases, including symlinks and hard links, to preserve the input. Cancellation rejects after the child closes, but a race with atomic publication can leave a complete new destination. A killed child can leave a sibling temporary file. See [the file API reference](docs/NODE.md#createsearchablepdf-inputpath-outputpath-options-) for details.
+`markdown()` uses layout recognition on macOS 26 or later. `createSearchablePdf()` writes to a literal path or returns PDF bytes if you omit `output`.
 
 Options mirror the CLI flags (like `{ fast: true }` above), plus an `AbortSignal` for cancellation. Failures throw a `MacOcrError` with a `kind` you can branch on. See [docs/NODE.md](docs/NODE.md) for every option, the result types, and error handling.
 
