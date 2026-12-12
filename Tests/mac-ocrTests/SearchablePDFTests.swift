@@ -10,6 +10,36 @@ import Testing
 @Suite(.serialized) struct SearchablePDFTests {
 	private static let fixtures = EngineTestSupport.fixturesURL
 
+	@Test func failedWriteJoinsNextRenderAndPreservesWriteError() async throws {
+		enum Failure: Error { case write, render }
+		let started = AsyncStream<Int>.makeStream()
+		let finished = AsyncStream<Bool>.makeStream()
+		do {
+			try await SearchablePDF.withPagePrefetch(
+				[1, 3],
+				render: { page in
+					if page == 1 { return page }
+					started.continuation.yield(page)
+					let blocked = AsyncStream<Void> { _ in }
+					for await _ in blocked {}
+					finished.continuation.yield(Task.isCancelled)
+					throw Failure.render
+				},
+				write: { next in
+					let first = try await next()
+					#expect(first == 1)
+					var iterator = started.stream.makeAsyncIterator()
+					#expect(await iterator.next() == 3)
+					throw Failure.write
+				})
+			Issue.record("Expected the write error")
+		} catch Failure.write {
+			finished.continuation.finish()
+			var iterator = finished.stream.makeAsyncIterator()
+			#expect(await iterator.next() == true)
+		}
+	}
+
 	private static func source(_ name: String) -> ImageSource {
 		.file(fixtures.appendingPathComponent(name).path)
 	}
