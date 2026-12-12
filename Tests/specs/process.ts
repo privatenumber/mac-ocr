@@ -19,17 +19,15 @@ describe('process', () => {
 	test('file output rejects spawn failures', async () => {
 		await using fixture = await createFixture({ 'input.pdf': 'input' });
 		await using wrapper = await importWrapper();
-		await expect(wrapper.api.createSearchablePdf({
-			inputPath: fixture.getPath('input.pdf'),
-			outputPath: fixture.getPath('out.pdf'),
+		await expect(wrapper.api.createSearchablePdf(fixture.getPath('input.pdf'), {
+			output: fixture.getPath('out.pdf'),
 		})).rejects.toMatchObject({ kind: 'spawn' });
 	});
 
 	test('pre-aborted file output does not start work', async () => {
 		await using wrapper = await importWrapper();
-		await expect(wrapper.api.createSearchablePdf({
-			inputPath: 'absent.pdf',
-			outputPath: 'out.pdf',
+		await expect(wrapper.api.createSearchablePdf('absent.pdf', {
+			output: 'out.pdf',
 			signal: AbortSignal.abort(),
 		})).rejects.toMatchObject({ kind: 'abort' });
 	});
@@ -53,9 +51,8 @@ fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid));
 setInterval(() => {}, 1000);
 `);
 		const controller = new AbortController();
-		const operation = wrapper.api.createSearchablePdf({
-			inputPath: fixture.getPath('input.pdf'),
-			outputPath: fixture.getPath('out.pdf'),
+		const operation = wrapper.api.createSearchablePdf(fixture.getPath('input.pdf'), {
+			output: fixture.getPath('out.pdf'),
 			signal: controller.signal,
 		}).catch((error_: unknown) => error_);
 		try {

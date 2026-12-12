@@ -1,5 +1,7 @@
 /** Image or PDF bytes. Keep them unchanged until the consuming operation finishes. */
-export type Input = Buffer | Uint8Array | ArrayBuffer;
+export type Bytes = Uint8Array | ArrayBuffer;
+export type Input = string | URL | Bytes;
+export type Inputs = Input | Iterable<Input> | AsyncIterable<Input>;
 
 /** Normalized 0–1 rectangle, top-left origin. */
 export type BoundingBox = {
@@ -14,30 +16,17 @@ export type TextCandidate = {
 	confidence: number;
 };
 
-export type Observation = {
-
-	/** Best candidate string. */
-	text: string;
-
-	/** Confidence, 0–1. */
-	confidence: number;
-
-	/** Normalized 0–1 bounding box, top-left origin. */
-	boundingBox: BoundingBox;
-
-	/**
-	 * Alternative readings, length ≤ `maxCandidates`. Present only when
-	 * `maxCandidates > 1` — at the default the lone candidate would just
-	 * duplicate `text`/`confidence`.
-	 */
-	candidates?: TextCandidate[];
-
-	/** Vision request revision that produced this observation. */
-	requestRevision: number;
+export type TextRegion = TextCandidate & {
+	bounds: BoundingBox;
+	alternatives?: TextCandidate[];
+	words?: {
+		text: string;
+		bounds: BoundingBox;
+	}[];
 };
 
 /** OCR result for a single image or PDF page. */
-export type OcrResult = {
+export type OcrPage = {
 
 	/** 1-based page index (always 1 for images). */
 	page: number;
@@ -53,8 +42,16 @@ export type OcrResult = {
 
 	/** Every observation's text joined by newlines. */
 	text: string;
-	observations: Observation[];
 };
+
+export type TextRegionsPage = OcrPage & { regions: TextRegion[] };
+export type StreamPage = OcrPage & { inputIndex: number };
+export type TextRegionsFormat = {
+	readonly type: 'textRegions';
+	readonly includeWordBounds?: boolean;
+	readonly alternatives?: number;
+};
+export type MarkdownFormat = { readonly type: 'markdown' };
 
 /**
  * Region of interest in normalized top-left-origin coordinates. Accepts an
@@ -100,11 +97,11 @@ export type CommonOptions = {
 	signal?: AbortSignal;
 };
 
-/** Options for {@link ocr} and {@link ocr.pages}. */
 export type OcrOptions = CommonOptions & {
 
-	/** Maximum text candidates per observation (1–10). Default 1. */
-	maxCandidates?: number;
+	/** Select one 1-based page per input. Defaults to all pages. */
+	page?: number;
+	format?: MarkdownFormat | TextRegionsFormat;
 };
 
 /**
@@ -112,6 +109,9 @@ export type OcrOptions = CommonOptions & {
  * File calls wait for child closure on abort; publication can win an abort race.
  */
 export type SearchablePdfOptions = CommonOptions & {
+
+	/** Write to a literal local path instead of returning PDF bytes. */
+	output?: string | URL;
 
 	/**
 	 * OCR every page, including pages that already have selectable text

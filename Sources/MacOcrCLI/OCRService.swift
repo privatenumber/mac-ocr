@@ -5,7 +5,11 @@ import MacOcrCore
 
 private struct ServiceRequest: Decodable {
 	let arguments: [String]
-	let input: Data
+	let input: Data?
+	let path: String?
+	let page: Int?
+	let regions: Bool?
+	let includeWordBounds: Bool?
 	let password: String?
 }
 
@@ -17,8 +21,16 @@ private struct ServiceError: Encodable {
 	let stderr: String
 }
 
-private struct ServiceInputUsageError: LocalizedError {
-	let errorDescription: String?
+private struct Region: Encodable {
+	struct Word: Encodable {
+		let text: String
+		let bounds: BoundingBox
+	}
+	let text: String
+	let confidence: Float
+	let bounds: BoundingBox
+	let alternatives: [TextCandidate]?
+	let words: [Word]?
 }
 
 private struct ServiceResult: Encodable {
@@ -27,7 +39,7 @@ private struct ServiceResult: Encodable {
 	let width: Int
 	let height: Int
 	let text: String
-	let observations: [Observation]
+	let regions: [Region]?
 }
 
 private struct ServiceResponse: Encodable {
@@ -35,36 +47,64 @@ private struct ServiceResponse: Encodable {
 	let error: ServiceError?
 }
 
-private func serviceResult(request: ServiceRequest) async throws -> ServiceResult {
+private func serveDocument(_ request: ServiceRequest, encoder: JSONEncoder) async throws {
 	let command = try OCRCommand.parse(request.arguments + ["-"])
-	let options = try command.recognition.buildOCROptions(
+	var options = try command.recognition.buildOCROptions(
 		regionOfInterest: try command.common.roi.map(parseRegionOfInterest),
 		maxCandidates: command.maxCandidates
 	)
-	let loader = try openData(
-		request.input,
-		label: "stdin",
-		pdfDpi: resolvedPdfDpi(command.common.pdfDpi),
-		pdfPassword: request.password
-	)
-	guard loader.count == 1 else {
-		throw ServiceInputUsageError(
-			errorDescription: "Input has multiple pages. Use `ocr.pages()` to read them all."
-		)
+	options.includeWordGeometry = request.includeWordBounds == true
+	let dpi = resolvedPdfDpi(command.common.pdfDpi)
+	let loader: ImageLoader
+	if let path = request.path {
+		loader = try await openSource(.file(path), pdfDpi: dpi, pdfPassword: request.password)
+	} else if let input = request.input {
+		loader = try openData(input, pdfDpi: dpi, pdfPassword: request.password)
+	} else {
+		throw ValidationError("Expected a path or image/PDF bytes")
 	}
-	let loaded = try loader.load(0)
-	let result = try await OCREngine.run(
-		session: VisionSession(image: loaded.image, orientation: loaded.orientation),
-		options: options
-	)
-	return ServiceResult(
-		page: 1,
-		pageCount: 1,
-		width: loaded.displayWidth,
-		height: loaded.displayHeight,
-		text: result.text,
-		observations: result.observations
-	)
+	let first = request.page ?? 1
+	guard first > 0, first <= loader.count else {
+		throw ValidationError("Page \(first) outside document with \(loader.count) pages")
+	}
+	for page in first...(request.page ?? loader.count) {
+		if page != first {
+			guard let line = readLine() else { return }
+			guard line == "next" else { throw ValidationError("Expected next page request") }
+		}
+		let loaded = try loader.load(page - 1)
+		let session = VisionSession(image: loaded.image, orientation: loaded.orientation)
+		let result: OCRResult
+		if command.common.format == .markdown {
+			result = try await DocumentMarkdownEngine.run(session: session, options: options)
+		} else {
+			result = try await OCREngine.run(session: session, options: options)
+		}
+		let regions: [Region]? =
+			request.regions == true
+			? result.observations.map { observation in
+				Region(
+					text: observation.text,
+					confidence: observation.confidence,
+					bounds: observation.boundingBox,
+					alternatives: command.maxCandidates > 1 ? Array(observation.candidates.dropFirst()) : nil,
+					words: options.includeWordGeometry
+						? observation.words.map { Region.Word(text: $0.text, bounds: $0.boundingBox) } : nil
+				)
+			} : nil
+		let output = ServiceResult(
+			page: page, pageCount: loader.count, width: loaded.displayWidth, height: loaded.displayHeight,
+			text: result.text, regions: regions
+		)
+		try writeResponse(ServiceResponse(result: output, error: nil), encoder: encoder)
+		await Task.yield()
+	}
+}
+
+private func writeResponse(_ response: ServiceResponse, encoder: JSONEncoder) throws {
+	var payload = try encoder.encode(response)
+	payload.append(0x0A)
+	FileHandle.standardOutput.write(payload)
 }
 
 private func serviceUsageError(_ errorMessage: String) -> ServiceError {
@@ -88,15 +128,6 @@ private func serviceError(_ error: any Error) -> ServiceError {
 	}
 	if let error = error as? UsageError {
 		return serviceUsageError(error.message)
-	}
-	if let error = error as? ServiceInputUsageError {
-		return ServiceError(
-			kind: "usage",
-			code: nil,
-			message: error.localizedDescription,
-			exitCode: nil,
-			stderr: ""
-		)
 	}
 	if MacOcr.exitCode(for: error) == .validationFailure {
 		return serviceUsageError(MacOcr.message(for: error))
@@ -130,17 +161,12 @@ public enum OCRService {
 			if line.isEmpty {
 				continue
 			}
-			let response: ServiceResponse
 			do {
 				let request = try decoder.decode(ServiceRequest.self, from: Data(line.utf8))
-				let result = try await serviceResult(request: request)
-				response = ServiceResponse(result: result, error: nil)
+				try await serveDocument(request, encoder: encoder)
 			} catch {
-				response = ServiceResponse(result: nil, error: serviceError(error))
+				try writeResponse(ServiceResponse(result: nil, error: serviceError(error)), encoder: encoder)
 			}
-			var payload = try encoder.encode(response)
-			payload.append(0x0A)
-			FileHandle.standardOutput.write(payload)
 		}
 	}
 }

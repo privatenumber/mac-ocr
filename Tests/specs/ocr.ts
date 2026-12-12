@@ -1,47 +1,62 @@
+import os from 'node:os';
 import { describe, test, expect } from 'manten';
-import { ocr, MacOcrError } from '../../src/index.ts';
+import {
+	ocr, markdown, textRegions, MacOcrError,
+} from '../../src/index.ts';
 import { fixtureData } from '../utils.ts';
 
 // Main-thread `ocr()` serializes Vision requests through its shared service.
 await describe('ocr', () => {
-	test('recognizes text from bytes', async () => {
-		const result = await ocr(fixtureData('hello.png'));
-		expect(result.text).toContain('Hello World');
-		expect(result.page).toBe(1);
-		expect(result.pageCount).toBe(1);
-		expect(result.width).toBe(400);
-		expect(result.height).toBe(100);
-		expect(result.observations.length).toBeGreaterThan(0);
-		// The Node API drops the always-"buffer" source field.
-		expect('source' in result).toBe(false);
-	});
-
-	test('returns observations with bounding boxes', async () => {
-		const { observations } = await ocr(fixtureData('hello.png'));
-		const [observation] = observations;
-		expect(observation.text).toContain('Hello World');
-		expect(observation.confidence).toBeGreaterThan(0);
-		for (const key of ['x', 'y', 'width', 'height'] as const) {
-			expect(typeof observation.boundingBox[key]).toBe('number');
+	test('accepts paths and file URLs, with explicit page and layout selection', async () => {
+		const pdf = new URL('../fixtures/multipage.pdf', import.meta.url);
+		expect(await ocr(pdf, { page: 2 })).toBe('Page Two');
+		await expect(ocr(pdf, { page: 4 })).rejects.toMatchObject({ kind: 'usage' });
+		await expect(ocr(pdf, { page: 0 })).rejects.toThrow(RangeError);
+		expect(await ocr('Tests/fixtures/hello.png')).toBe('Hello World');
+		if (Number(os.release().split('.')[0]) >= 25) {
+			expect(await ocr('Tests/fixtures/hello.png', { format: markdown() })).toContain('Hello World');
 		}
-		// At the default, candidates would just duplicate text/confidence —
-		// the field only appears when maxCandidates > 1.
-		expect(observation.candidates).toBeUndefined();
 	});
 
-	test('maxCandidates > 1 includes alternative candidates', async () => {
-		const { observations } = await ocr(fixtureData('hello.png'), { maxCandidates: 3 });
-		const [observation] = observations;
-		const candidates = observation.candidates ?? [];
-		expect(candidates.length).toBeGreaterThan(0);
-		expect(candidates.length).toBeLessThanOrEqual(3);
-		expect(candidates[0].text).toBe(observation.text);
+	test('returns normalized regions and opts into words and additional readings', async () => {
+		const input = fixtureData('hello.png');
+		const [page] = await ocr(input, { format: textRegions() });
+		expect(page).toMatchObject({
+			page: 1,
+			pageCount: 1,
+			width: 400,
+			height: 100,
+			text: 'Hello World',
+		});
+		const [region] = page.regions;
+		expect(region.confidence).toBeGreaterThan(0);
+		expect(region.words).toBeUndefined();
+		expect(region.alternatives).toBeUndefined();
+		const [detailed] = await ocr(input, {
+			format: textRegions({
+				includeWordBounds: true,
+				alternatives: 2,
+			}),
+		});
+		const [line] = detailed.regions;
+		expect(line.words?.map(word => word.text)).toEqual(['Hello', 'World']);
+		for (const bounds of [region.bounds, line.words![0].bounds]) {
+			expect(bounds.x).toBeGreaterThanOrEqual(0);
+			expect(bounds.y).toBeGreaterThanOrEqual(0);
+			expect(bounds.x + bounds.width).toBeLessThanOrEqual(1);
+			expect(bounds.y + bounds.height).toBeLessThanOrEqual(1);
+		}
+		expect(line.alternatives!.length).toBeLessThanOrEqual(2);
+		expect(line.alternatives![0].text).not.toBe(line.text);
+		const format = textRegions({ alternatives: 10 });
+		await expect(ocr(input, { format })).rejects.toThrow(RangeError);
 	});
 
 	test('empty image returns no text', async () => {
-		const result = await ocr(fixtureData('empty.png'));
-		expect(result.text).toBe('');
-		expect(result.observations).toHaveLength(0);
+		const input = fixtureData('empty.png');
+		expect(await ocr(input)).toBe('');
+		const [page] = await ocr(input, { format: textRegions() });
+		expect(page.regions).toHaveLength(0);
 	});
 
 	test('accepts Buffer, Uint8Array, and ArrayBuffer', async () => {
@@ -53,35 +68,35 @@ await describe('ocr', () => {
 		);
 
 		const fromBuffer = await ocr(buffer);
-		expect(fromBuffer.text).toContain('Hello World');
+		expect(fromBuffer).toContain('Hello World');
 		const fromUint8 = await ocr(uint8);
-		expect(fromUint8.text).toContain('Hello World');
+		expect(fromUint8).toContain('Hello World');
 		const fromArrayBuffer = await ocr(arrayBuffer as ArrayBuffer);
-		expect(fromArrayBuffer.text).toContain('Hello World');
+		expect(fromArrayBuffer).toContain('Hello World');
 	});
 
-	test('rejects non-bytes input', async () => {
-		await expect(ocr('photo.png' as never)).rejects.toThrow(/Buffer, Uint8Array, or ArrayBuffer/);
+	test('rejects invalid input', async () => {
+		await expect(ocr(42 as never)).rejects.toThrow(/Buffer, Uint8Array, or ArrayBuffer/);
 	});
 
 	test('fast option', async () => {
 		const result = await ocr(fixtureData('hello.png'), { fast: true });
-		expect(result.text).toContain('Hello World');
+		expect(result).toContain('Hello World');
 	});
 
 	test('languages option', async () => {
 		const result = await ocr(fixtureData('hello.png'), { languages: ['en-US'] });
-		expect(result.text).toContain('Hello World');
+		expect(result).toContain('Hello World');
 	});
 
 	test('customWords option', async () => {
 		const result = await ocr(fixtureData('hello.png'), { customWords: ['Hello'] });
-		expect(result.text).toContain('Hello World');
+		expect(result).toContain('Hello World');
 	});
 
 	test('languageCorrection: false', async () => {
 		const result = await ocr(fixtureData('hello.png'), { languageCorrection: false });
-		expect(result.text).toContain('Hello World');
+		expect(result).toContain('Hello World');
 	});
 
 	test('regionOfInterest restricts recognition', async () => {
@@ -94,14 +109,14 @@ await describe('ocr', () => {
 			},
 		});
 		const topStrip = await ocr(fixtureData('hello.png'), { regionOfInterest: [0, 0, 1, 0.05] });
-		expect(full.text).toContain('Hello World');
-		expect(topStrip.text).not.toContain('Hello World');
+		expect(full).toContain('Hello World');
+		expect(topStrip).not.toContain('Hello World');
 	});
 
 	// Covers encrypted-PDF handling through the main-thread API and real binary.
 	test('password unlocks an encrypted PDF', async () => {
 		const result = await ocr(fixtureData('encrypted.pdf'), { password: 'secret' });
-		expect(result.text).toContain('Hello World');
+		expect(result).toContain('Hello World');
 	});
 
 	test('encrypted PDF without a password throws a runtime MacOcrError', async () => {

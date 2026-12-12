@@ -3,11 +3,17 @@ import { addAbortListener } from 'node:events';
 import type { Readable, Writable } from 'node:stream';
 import { buildArgs } from './args.ts';
 import { MacOcrError, type MacOcrErrorKind } from './errors.ts';
-import { binaryPath, toBuffer } from './process.ts';
-import type { Input, OcrOptions, OcrResult } from './types.ts';
+import { binaryPath } from './process.ts';
+import { normalizeInput } from './input.ts';
+import type {
+	Input, Inputs, OcrOptions, OcrPage, StreamPage, TextRegionsPage,
+} from './types.ts';
+
+type Page = OcrPage | TextRegionsPage;
+type Collected = string | TextRegionsPage[];
 
 type ServiceResponse = {
-	result?: OcrResult;
+	result?: Page;
 	error?: {
 		kind: MacOcrErrorKind;
 		code?: string;
@@ -18,17 +24,16 @@ type ServiceResponse = {
 };
 
 type QueuedRequest = {
-	buffer: Buffer;
-	arguments: string[];
-	password?: string;
-	signal?: AbortSignal;
-	resolve: (result: OcrResult) => void;
+	input: Buffer | string;
+	size: number;
+	options: ReturnType<typeof prepare>;
+	resolve: (result: Collected) => void;
 	reject: (error: unknown) => void;
 	abortSubscription?: ReturnType<typeof addAbortListener>;
 };
 
 type ActiveRequest = {
-	resolve: (result: OcrResult) => void;
+	resolve: (result: Page) => void;
 	reject: (error: unknown) => void;
 	cleanup: () => void;
 };
@@ -40,6 +45,8 @@ type Worker = {
 	stdoutBuffer: string;
 	active?: ActiveRequest;
 	closed: boolean;
+	exit: Promise<void>;
+	failure?: MacOcrError;
 };
 
 const maxStderrChars = 64 * 1024;
@@ -81,11 +88,11 @@ const settleActive = (target: Worker, response: ServiceResponse): void => {
 	active.cleanup();
 	unrefWorker(target);
 
-	if (response.result) {
+	if (response?.result) {
 		active.resolve(response.result);
 		return;
 	}
-	if (response.error) {
+	if (response?.error) {
 		active.reject(new MacOcrError(response.error.message, {
 			kind: response.error.kind,
 			code: response.error.code,
@@ -94,7 +101,9 @@ const settleActive = (target: Worker, response: ServiceResponse): void => {
 		}));
 		return;
 	}
-	active.reject(new MacOcrError('mac-ocr service returned an empty response', { kind: 'runtime' }));
+	const error = new MacOcrError('mac-ocr service returned an empty response', { kind: 'parse' });
+	killWorker(target, error);
+	active.reject(error);
 };
 
 const killWorker = (target: Worker, failure?: MacOcrError, rejectQueue = false): void => {
@@ -102,8 +111,12 @@ const killWorker = (target: Worker, failure?: MacOcrError, rejectQueue = false):
 		return;
 	}
 	target.closed = true;
+	target.failure = failure;
 	if (worker === target) {
 		worker = undefined;
+		if (rejectQueue && failure) {
+			rejectAllQueued(failure);
+		}
 	}
 	target.subprocess.stdin.destroy();
 	target.subprocess.stdout.destroy();
@@ -117,9 +130,6 @@ const killWorker = (target: Worker, failure?: MacOcrError, rejectQueue = false):
 		active.cleanup();
 		active.reject(failure ?? new MacOcrError('mac-ocr service stopped', { kind: 'runtime' }));
 	}
-	if (rejectQueue && failure) {
-		rejectAllQueued(failure);
-	}
 };
 
 const handleStdoutLine = (target: Worker, line: string): void => {
@@ -131,7 +141,7 @@ const handleStdoutLine = (target: Worker, line: string): void => {
 		parsed = JSON.parse(line) as ServiceResponse;
 	} catch (error) {
 		killWorker(target, new MacOcrError(`mac-ocr service produced invalid JSON: ${error}`, {
-			kind: 'runtime',
+			kind: 'parse',
 			stderr: target.stderr.trim(),
 			cause: error,
 		}));
@@ -150,6 +160,9 @@ const spawnWorker = (): Worker => {
 		stderr: '',
 		stdoutBuffer: '',
 		closed: false,
+		exit: new Promise((resolve) => {
+			subprocess.once('close', () => resolve());
+		}),
 	};
 
 	subprocess.stderr.setEncoding('utf8');
@@ -192,37 +205,30 @@ const spawnWorker = (): Worker => {
 		const stderr = nextWorker.stderr.trim();
 		const message = signal
 			? `mac-ocr service was killed by ${signal}`
-			: `mac-ocr service exited with code ${code ?? 'unknown'}`;
+			: (code === 0 ? 'mac-ocr service produced no output' : `mac-ocr service exited with code ${code ?? 'unknown'}`);
 		killWorker(nextWorker, new MacOcrError(stderr || message, {
-			kind: 'runtime',
+			kind: code === 0 ? 'parse' : 'runtime',
 			stderr,
 			exitCode: signal ? null : code,
 		}));
 	});
 
-	worker = nextWorker;
 	return nextWorker;
 };
 
-const executeRequest = (
-	request: QueuedRequest,
-): Promise<OcrResult> => new Promise((resolve, reject) => {
-	if (request.signal?.aborted) {
+const readPage = (
+	currentWorker: Worker,
+	payload: string,
+	signal?: AbortSignal,
+): Promise<Page> => new Promise((resolve, reject) => {
+	if (signal?.aborted) {
 		reject(abortError());
 		return;
 	}
-	let payload: string;
-	try {
-		payload = JSON.stringify({
-			arguments: request.arguments,
-			input: request.buffer.toString('base64'),
-			password: request.password,
-		}, normalizeUnicode);
-	} catch (error) {
-		reject(error);
+	if (currentWorker.closed) {
+		reject(currentWorker.failure);
 		return;
 	}
-	const currentWorker = worker && !worker.closed ? worker : spawnWorker();
 	let abortSubscription: ReturnType<typeof addAbortListener> | undefined;
 
 	const cleanup = (): void => {
@@ -230,8 +236,8 @@ const executeRequest = (
 		abortSubscription = undefined;
 	};
 
-	if (request.signal) {
-		abortSubscription = addAbortListener(request.signal, () => {
+	if (signal) {
+		abortSubscription = addAbortListener(signal, () => {
 			if (currentWorker.active?.resolve !== resolve) {
 				return;
 			}
@@ -248,16 +254,123 @@ const executeRequest = (
 	currentWorker.subprocess.stdin.write(`${payload}\n`);
 });
 
+const prepare = (options?: OcrOptions) => {
+	const page = options?.page;
+	if (page !== undefined && (!Number.isSafeInteger(page) || page < 1)) {
+		throw new RangeError('page must be a positive integer');
+	}
+	const regions = options?.format?.type === 'textRegions';
+	return {
+		signal: options?.signal,
+		request: {
+			arguments: buildArgs(options),
+			password: options?.password || process.env.MAC_OCR_PDF_PASSWORD,
+			page,
+			regions,
+			includeWordBounds: options?.format?.type === 'textRegions' && options.format.includeWordBounds,
+		},
+	};
+};
+
+async function* recognize(
+	target: Worker,
+	input: string | Buffer,
+	{ request, signal }: ReturnType<typeof prepare>,
+): AsyncGenerator<Page> {
+	let payload = JSON.stringify({
+		...request,
+		...typeof input === 'string' ? { path: input } : { input: input.toString('base64') },
+	}, normalizeUnicode);
+	let count: number | undefined;
+	for (let page = request.page ?? 1; ; page += 1) {
+		const result = await readPage(target, payload, signal);
+		count ??= result.pageCount;
+		if (!Number.isSafeInteger(count) || result.pageCount !== count || count < page
+			|| result.page !== page || typeof result.text !== 'string'
+			|| (request.regions && !('regions' in result && Array.isArray(result.regions)))) {
+			const error = new MacOcrError(`Invalid response for page ${page}`, { kind: 'parse' });
+			killWorker(target, error);
+			throw error;
+		}
+		payload = 'next';
+		yield result;
+		if (request.page !== undefined || page === count) {
+			return;
+		}
+	}
+}
+
+const collect = async ({ input, options }: QueuedRequest): Promise<Collected> => {
+	worker ??= spawnWorker();
+	const text: string[] = [];
+	const pages: TextRegionsPage[] = [];
+	for await (const page of recognize(worker, input, options)) {
+		if ('regions' in page) {
+			pages.push(page);
+		} else {
+			text.push(page.text);
+		}
+	}
+	return options.request.regions ? pages : text.join('\n\n');
+};
+
+export const streamWithService = (inputs: Inputs, options?: OcrOptions) => {
+	const prepared = prepare(options);
+	const { signal } = prepared;
+	const documents = typeof inputs === 'string' || inputs instanceof URL || inputs instanceof Uint8Array || inputs instanceof ArrayBuffer
+		? [inputs]
+		: inputs;
+	async function* stream(): AsyncGenerator<StreamPage> {
+		let target: Worker | undefined;
+		let inputIndex = 0;
+		const subscription = signal && addAbortListener(signal, () => {
+			if (target) {
+				killWorker(target, abortError());
+			}
+		});
+		try {
+			if (signal?.aborted) {
+				throw abortError();
+			}
+			for await (const document of documents) {
+				if (signal?.aborted) {
+					throw abortError();
+				}
+				const input = normalizeInput(document);
+				target ??= spawnWorker();
+				for await (const page of recognize(target, input, prepared)) {
+					yield {
+						inputIndex,
+						...page,
+					};
+					if (signal?.aborted) {
+						throw abortError();
+					}
+				}
+				inputIndex += 1;
+			}
+		} finally {
+			subscription?.[Symbol.dispose]();
+			if (target) {
+				killWorker(target);
+				target.subprocess.ref();
+				await target.exit;
+			}
+		}
+	}
+	return stream();
+};
+
 const drainQueue = async (): Promise<void> => {
 	draining = true;
 	try {
 		while (queue.length > 0) {
 			const request = queue.shift()!;
-			queuedBytes -= request.buffer.byteLength;
+			queuedBytes -= request.size;
 			request.abortSubscription?.[Symbol.dispose]();
 			request.abortSubscription = undefined;
 			try {
-				request.resolve(await executeRequest(request));
+				request.resolve(await collect(request));
 			} catch (error) {
 				request.reject(error);
 			}
@@ -267,16 +380,15 @@ const drainQueue = async (): Promise<void> => {
 	}
 };
 
-export const ocrWithService = async (input: Input, options?: OcrOptions): Promise<OcrResult> => {
-	const buffer = toBuffer(input);
-	const arguments_ = buildArgs(options);
-	const password = options?.password || process.env.MAC_OCR_PDF_PASSWORD;
+export const ocrWithService = async (input: Input, options?: OcrOptions): Promise<Collected> => {
+	const source = normalizeInput(input);
+	const size = typeof source === 'string' ? Buffer.byteLength(source) : source.byteLength;
 	const signal = options?.signal;
 	if (signal?.aborted) {
 		throw abortError();
 	}
 	const exceedsCount = queue.length >= maxQueuedRequests;
-	const exceedsBytes = queue.length > 0 && queuedBytes + buffer.byteLength > maxQueuedBytes;
+	const exceedsBytes = queue.length > 0 && queuedBytes + size > maxQueuedBytes;
 	if (exceedsCount || exceedsBytes) {
 		throw new MacOcrError(
 			`mac-ocr OCR queue capacity exceeded (${queue.length}/${maxQueuedRequests} requests, ${queuedBytes}/${maxQueuedBytes} bytes queued)`,
@@ -287,12 +399,11 @@ export const ocrWithService = async (input: Input, options?: OcrOptions): Promis
 		);
 	}
 
-	const { promise, resolve, reject } = Promise.withResolvers<OcrResult>();
+	const { promise, resolve, reject } = Promise.withResolvers<Collected>();
 	const request: QueuedRequest = {
-		buffer,
-		arguments: arguments_,
-		password,
-		signal,
+		input: source,
+		size,
+		options: prepare(options),
 		resolve,
 		reject,
 	};
@@ -301,13 +412,13 @@ export const ocrWithService = async (input: Input, options?: OcrOptions): Promis
 			const index = queue.indexOf(request);
 			if (index !== -1) {
 				queue.splice(index, 1);
-				queuedBytes -= request.buffer.byteLength;
+				queuedBytes -= request.size;
 				request.abortSubscription?.[Symbol.dispose]();
 				reject(abortError());
 			}
 		});
 	}
-	queuedBytes += buffer.byteLength;
+	queuedBytes += size;
 	queue.push(request);
 	if (!draining) {
 		drainQueue().catch(rejectAllQueued);

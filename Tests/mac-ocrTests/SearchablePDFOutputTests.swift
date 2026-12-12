@@ -41,7 +41,7 @@ import Testing
 		let input = TestSupport.fixturePath("hello.png")
 		for arguments in [
 			["--output-file", "literal.pdf", "-o", "other.pdf", input],
-			["--output-file", "literal.pdf", "--merge", input],
+			["--output-file", "literal.pdf", "--merge", "-"],
 			["--output-file", "literal.pdf", input, input],
 			["--output-file", "literal.pdf"],
 		] {

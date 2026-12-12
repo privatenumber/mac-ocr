@@ -8,6 +8,8 @@ import {
 	MacOcrError,
 	createSearchablePdf,
 	ocr,
+	streamOcr,
+	textRegions,
 } from '../../src/index.ts';
 
 const binaryPath = fileURLToPath(new URL('../../bin/mac-ocr', import.meta.url));
@@ -27,13 +29,13 @@ await describe('concurrency', async () => {
 		const multipage = readFixture('multipage.pdf');
 
 		const [pages, pdf, ...singles] = await Promise.all([
-			Array.fromAsync(ocr.pages(multipage)),
+			Array.fromAsync(streamOcr(multipage)),
 			createSearchablePdf(hello),
 			...Array.from({ length: 6 }, () => ocr(hello)),
 		]);
 
 		for (const result of singles) {
-			expect(result.text).toContain('Hello World');
+			expect(result).toContain('Hello World');
 		}
 		expect(pages.map(page => page.page)).toEqual([1, 2, 3]);
 		expect(Buffer.from(pdf.subarray(0, 5)).toString('utf8')).toBe('%PDF-');
@@ -70,8 +72,9 @@ await describe('concurrency', async () => {
 			};
 		});
 
-		const results = await Promise.all(schedule.map(item => ocr(item.bytes)));
-		for (const [index, result] of results.entries()) {
+		const format = textRegions();
+		const results = await Promise.all(schedule.map(item => ocr(item.bytes, { format })));
+		for (const [index, [result]] of results.entries()) {
 			const { expected, width, height } = schedule[index]!;
 			expect(result.width).toBe(width);
 			expect(result.height).toBe(height);
@@ -116,7 +119,7 @@ await describe('concurrency', async () => {
 			} else {
 				expect(outcome.status).toBe('fulfilled');
 				if (outcome.status === 'fulfilled') {
-					expect(outcome.value.text).toContain('Hello World');
+					expect(outcome.value).toContain('Hello World');
 				}
 			}
 		}
@@ -155,7 +158,7 @@ await describe('concurrency', async () => {
 			`const bytes = await fs.readFile(${JSON.stringify(helloPath)});`,
 			'const first = await ocr(bytes);',
 			'const second = await ocr(bytes);',
-			'if (!first.text.includes(\'Hello World\') || !second.text.includes(\'Hello World\')) {',
+			'if (!first.includes(\'Hello World\') || !second.includes(\'Hello World\')) {',
 			'  throw new Error(\'Unexpected OCR text\');',
 			'}',
 		].join('\n');

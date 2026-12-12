@@ -21,12 +21,13 @@ import { importWrapper } from '../utils.ts';
 const shShim = (script: string): string => `#!/bin/sh\n${script}\n`;
 
 const jsonlLine = (page: number, pageCount: number, content: string): string => JSON.stringify({
-	page,
-	pageCount,
-	width: 1,
-	height: 1,
-	text: content,
-	observations: [],
+	result: {
+		page,
+		pageCount,
+		width: 1,
+		height: 1,
+		text: content,
+	},
 });
 
 /**
@@ -72,13 +73,10 @@ describe('wrapper (shim binary)', () => {
 	});
 
 	test('password reaches the CLI via env, not argv', async () => {
-		// The shim reports its env + argv back through the result text.
-		await using wrapper = await importWrapper(shShim(
-			String.raw`printf '{"page":1,"pageCount":1,"width":1,"height":1,"text":"pw=%s argv=%s","observations":[]}\n' "$MAC_OCR_PDF_PASSWORD" "$*"`,
-		));
-		const result = await wrapper.api.ocr(Buffer.from('x'), { password: 'hunter2' });
-		expect(result.text).toContain('pw=hunter2');
-		expect(result.text).not.toContain('--password');
+		await using wrapper = await importWrapper(shShim(String.raw`printf 'pw=%s argv=%s' "$MAC_OCR_PDF_PASSWORD" "$*"`));
+		const result = Buffer.from(await wrapper.api.createSearchablePdf(Buffer.from('x'), { password: 'hunter2' })).toString();
+		expect(result).toContain('pw=hunter2');
+		expect(result).not.toContain('--password');
 	});
 
 	test('createSearchablePdf forwards imageQuality', async () => {
@@ -122,9 +120,8 @@ process.stdin.on('end', () => {
 `);
 		const input = path.relative(process.cwd(), fixture.getPath('--input [scan].png'));
 		const output = path.relative(process.cwd(), fixture.getPath('[name] output.pdf'));
-		expect(await wrapper.api.createSearchablePdf({
-			inputPath: input,
-			outputPath: output,
+		expect(await wrapper.api.createSearchablePdf(input, {
+			output,
 			password: 'file-password',
 			fast: true,
 			languages: ['en-US'],
@@ -170,9 +167,8 @@ process.stdin.on('end', () => {
 		await fs.link(input, fixture.getPath('hardlink.pdf'));
 		await using wrapper = await importWrapper(shShim('exit 77'));
 		for (const output of [input, `${fixture.path}/./input.pdf`, fixture.getPath('symlink.pdf'), fixture.getPath('hardlink.pdf')]) {
-			await expect(wrapper.api.createSearchablePdf({
-				inputPath: input,
-				outputPath: output,
+			await expect(wrapper.api.createSearchablePdf(input, {
+				output,
 			})).rejects.toThrow(TypeError);
 		}
 		expect(await fixture.readFile('input.pdf', 'utf8')).toBe('original');
@@ -183,26 +179,10 @@ process.stdin.on('end', () => {
 		for (const arguments_ of [
 			[],
 			[null],
-			['scan.pdf'],
+			[[]],
+			[''],
+			['scan.pdf', { output: 123 }],
 			[{}],
-			[{ inputPath: 'scan.pdf' }],
-			[{ outputPath: 'out.pdf' }],
-			[{
-				inputPath: '',
-				outputPath: 'out.pdf',
-			}],
-			[{
-				inputPath: 'scan.pdf',
-				outputPath: 123,
-			}],
-			[{
-				inputPath: 'scan.pdf',
-				outputPath: 'out.pdf',
-			}, undefined],
-			[{
-				inputPath: 'scan.pdf',
-				outputPath: 'out.pdf',
-			}, { fast: true }],
 			[Buffer.from('input'), { outputPath: 'out.pdf' }],
 			[Buffer.from('input'), { inputPath: 'scan.pdf' }],
 			[Buffer.from('input'), {}, {}],
@@ -218,9 +198,8 @@ process.stdin.on('end', () => {
 			parent: 'not a directory',
 		});
 		await using wrapper = await importWrapper(shShim('exit 77'));
-		await expect(wrapper.api.createSearchablePdf({
-			inputPath: fixture.getPath('input.pdf'),
-			outputPath: fixture.getPath('parent/output.pdf'),
+		await expect(wrapper.api.createSearchablePdf(fixture.getPath('input.pdf'), {
+			output: fixture.getPath('parent/output.pdf'),
 		})).rejects.toMatchObject({ code: 'ENOTDIR' });
 	});
 
@@ -232,33 +211,20 @@ process.stdin.on('end', () => {
 			['kill -KILL $$', 'runtime'],
 		] as const) {
 			await using wrapper = await importWrapper(shShim(script));
-			const error = await wrapper.api.createSearchablePdf({
-				inputPath: fixture.getPath('input.pdf'),
-				outputPath: fixture.getPath('out.pdf'),
+			const error = await wrapper.api.createSearchablePdf(fixture.getPath('input.pdf'), {
+				output: fixture.getPath('out.pdf'),
 			}).catch((error_: unknown) => error_);
 			expect(error).toBeInstanceOf(wrapper.api.MacOcrError);
 			expect((error as MacOcrError).kind).toBe(kind);
 		}
 	});
 
-	test('ocr() fails multi-page input from the first page, without waiting', async () => {
-		// Page 1 announces pageCount 3; the shim then stalls. The wrapper must
-		// reject from pageCount alone instead of waiting for page 2. (`exec`
-		// replaces the shell so the wrapper's kill signal reaches the sleeper
-		// directly — a forked `sleep` would orphan-hold the stdout pipe.)
-		await using wrapper = await importWrapper(shShim([
-			String.raw`printf '%s\n' '${jsonlLine(1, 3, 'one')}'`,
-			'exec sleep 5',
-		].join('\n')));
-		const start = Date.now();
-		const error = await wrapper.api.ocr(Buffer.from('x')).catch((error_: unknown) => error_);
-		expect(error).toBeInstanceOf(wrapper.api.MacOcrError);
-		expect((error as MacOcrError).kind).toBe('usage');
-		// Old behavior waited for page 2 (5s); fast-fail returns immediately.
-		expect(Date.now() - start).toBeLessThan(4000);
+	test('rejects a skipped page', async () => {
+		await using wrapper = await importWrapper(shShim(`echo '${jsonlLine(2, 3, 'two')}'`));
+		await expect(wrapper.api.ocr('scan.pdf')).rejects.toMatchObject({ kind: 'parse' });
 	});
 
-	test('ocr.pages() errors when pages are lost to unparseable lines', async () => {
+	test('streamOcr() errors when pages are lost to unparseable lines', async () => {
 		await using wrapper = await importWrapper(shShim([
 			String.raw`printf '%s\n' '${jsonlLine(1, 3, 'one')}'`,
 			String.raw`printf 'GARBAGE\n'`,
@@ -267,7 +233,7 @@ process.stdin.on('end', () => {
 		const seen: number[] = [];
 		let error: unknown;
 		try {
-			for await (const page of wrapper.api.ocr.pages(Buffer.from('x'))) {
+			for await (const page of wrapper.api.streamOcr(Buffer.from('x'))) {
 				seen.push(page.page);
 			}
 		} catch (error_) {
@@ -275,16 +241,16 @@ process.stdin.on('end', () => {
 		}
 		expect(error).toBeInstanceOf(wrapper.api.MacOcrError);
 		expect((error as MacOcrError).kind).toBe('parse');
-		expect((error as MacOcrError).message).toMatch(/2 of 3 pages/);
-		expect(seen).toEqual([1, 2]);
+		expect((error as MacOcrError).message).toMatch(/invalid JSON/);
+		expect(seen).toEqual([1]);
 	});
 
-	test('ocr.pages() errors on a clean exit with no output', async () => {
+	test('streamOcr() errors on a clean exit with no output', async () => {
 		await using wrapper = await importWrapper(shShim('exit 0'));
 		let error: unknown;
 		try {
 			// eslint-disable-next-line no-empty -- draining is the scenario
-			for await (const _page of wrapper.api.ocr.pages(Buffer.from('x'))) {}
+			for await (const _page of wrapper.api.streamOcr(Buffer.from('x'))) {}
 		} catch (error_) {
 			error = error_;
 		}
@@ -301,13 +267,13 @@ process.stdin.on('end', () => {
 		expect((error as MacOcrError).message).toContain('SIGKILL');
 	});
 
-	test('aborting ocr.pages() kills the subprocess — no zombie', async () => {
+	test('aborting streamOcr() kills the subprocess — no zombie', async () => {
 		await using wrapper = await importWrapper(stallingShim);
 		const controller = new AbortController();
 		const seen: number[] = [];
 		let error: unknown;
 		try {
-			for await (const page of wrapper.api.ocr.pages(Buffer.from('x'), { signal: controller.signal })) {
+			for await (const page of wrapper.api.streamOcr(Buffer.from('x'), { signal: controller.signal })) {
 				seen.push(page.page);
 				controller.abort();
 			}
@@ -320,11 +286,11 @@ process.stdin.on('end', () => {
 		await expectNoLingeringShim(wrapper.binaryPath);
 	});
 
-	test('breaking out of ocr.pages() kills the subprocess — no zombie', async () => {
+	test('breaking out of streamOcr() kills the subprocess — no zombie', async () => {
 		await using wrapper = await importWrapper(stallingShim);
 		let seen = 0;
 		// eslint-disable-next-line no-unreachable-loop -- break-early is the scenario under test
-		for await (const _page of wrapper.api.ocr.pages(Buffer.from('x'))) {
+		for await (const _page of wrapper.api.streamOcr(Buffer.from('x'))) {
 			seen += 1;
 			break;
 		}

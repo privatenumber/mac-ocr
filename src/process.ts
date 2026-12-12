@@ -2,7 +2,7 @@ import childProcess, { type ChildProcessWithoutNullStreams } from 'node:child_pr
 import { buffer } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { MacOcrError, type MacOcrErrorEnvelope, type MacOcrErrorKind } from './errors.ts';
-import type { Input } from './types.ts';
+import type { Bytes } from './types.ts';
 
 /**
  * The prebuilt CLI binary shipped in this package. Tests run against it too:
@@ -11,7 +11,7 @@ import type { Input } from './types.ts';
  */
 export const binaryPath = fileURLToPath(new URL('../bin/mac-ocr', import.meta.url));
 
-export const toBuffer = (input: Input): Buffer => {
+export const toBuffer = (input: Bytes): Buffer => {
 	if (Buffer.isBuffer(input)) {
 		return input;
 	}
@@ -40,7 +40,7 @@ type ExitStatus = {
 };
 
 type SpawnOptions = {
-	input?: Input;
+	input?: Bytes;
 	signal?: AbortSignal;
 
 	/**

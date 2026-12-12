@@ -12,15 +12,15 @@ await describe('service', () => {
 		const first = await ocr(fixtureData('hello.png'));
 		const firstPid = servicePidForTesting();
 		const second = await ocr(fixtureData('hello.png'));
-		expect(first.text).toContain('Hello World');
-		expect(second.text).toContain('Hello World');
+		expect(first).toContain('Hello World');
+		expect(second).toContain('Hello World');
 		expect(firstPid).toBeGreaterThan(0);
 		expect(servicePidForTesting()).toBe(firstPid);
 	});
 
 	test('preserves runtime errors and keeps the service alive', async () => {
 		const first = await ocr(fixtureData('hello.png'));
-		expect(first.text).toContain('Hello World');
+		expect(first).toContain('Hello World');
 		const pid = servicePidForTesting();
 		const error = await ocr(Buffer.from('not an image')).catch((error_: unknown) => error_);
 		expect(error).toMatchObject({
@@ -31,18 +31,12 @@ await describe('service', () => {
 		expect((error as Error).message).toMatch(/^Cannot read image/);
 		expect(servicePidForTesting()).toBe(pid);
 		const next = await ocr(fixtureData('hello.png'));
-		expect(next.text).toContain('Hello World');
+		expect(next).toContain('Hello World');
 	});
 
-	test('preserves multi-page and ArgumentParser usage errors without restarting', async () => {
+	test('collects multiple pages and preserves ArgumentParser usage errors without restarting', async () => {
 		const pid = servicePidForTesting();
-		const multiPageError = await ocr(fixtureData('multipage.pdf')).catch((error_: unknown) => error_);
-		expect(multiPageError).toMatchObject({
-			kind: 'usage',
-			exitCode: null,
-		});
-		expect((multiPageError as Error).message).toMatch(/ocr\.pages/);
-
+		expect(await ocr(fixtureData('multipage.pdf'))).toBe('Page One\n\nPage Two\n\nPage Three');
 		const usageError = await ocr(fixtureData('hello.png'), { confidence: 2 }).catch((error_: unknown) => error_);
 		expect(usageError).toMatchObject({
 			kind: 'usage',
@@ -62,16 +56,16 @@ await describe('service', () => {
 			process.env.MAC_OCR_PDF_PASSWORD = previous;
 		}
 		const encryptedResult = await encryptedPromise;
-		expect(encryptedResult.text).toContain('Hello World');
+		expect(encryptedResult).toContain('Hello World');
 
 		const options = { languages: ['en-US'] };
 		const snapshotPromise = ocr(fixtureData('hello.png'), options);
 		options.languages = ['klingon'];
 		const snapshotResult = await snapshotPromise;
-		expect(snapshotResult.text).toContain('Hello World');
+		expect(snapshotResult).toContain('Hello World');
 
 		const surrogateResult = await ocr(fixtureData('hello.png'), { password: '\uD800' });
-		expect(surrogateResult.text).toContain('Hello World');
+		expect(surrogateResult).toContain('Hello World');
 	});
 
 	test('respawns transparently after an unexpected crash (SIGKILL)', async () => {
@@ -83,17 +77,17 @@ await describe('service', () => {
 			await setTimeout(20);
 		}
 		const result = await ocr(fixtureData('hello.png'));
-		expect(result.text).toContain('Hello World');
+		expect(result).toContain('Hello World');
 		expect(servicePidForTesting()).not.toBe(pid);
 	});
 
 	test('reports spawn failure when binary is missing', async () => {
-		await using wrapper = await importWrapper(undefined, { service: true });
+		await using wrapper = await importWrapper();
 		const error = await wrapper.api.ocr(fixtureData('hello.png')).catch((error_: unknown) => error_);
 		expect(error).toMatchObject({ kind: 'spawn' });
 	});
 
-	test('bypasses the main-thread service inside worker_threads', async () => {
+	test('uses an independent service inside worker_threads', async () => {
 		const indexUrl = pathToFileURL(new URL('../../src/index.ts', import.meta.url).pathname).href;
 		const serviceUrl = pathToFileURL(new URL('../../src/service.ts', import.meta.url).pathname).href;
 		const fixturePath = new URL('../fixtures/hello.png', import.meta.url).pathname;
@@ -106,13 +100,14 @@ await describe('service', () => {
 				import { ocr } from ${JSON.stringify(indexUrl)};
 				import { servicePidForTesting } from ${JSON.stringify(serviceUrl)};
 				const result = await ocr(fs.readFileSync(${JSON.stringify(fixturePath)}));
-				parentPort.postMessage([result.text.includes('Hello World'), servicePidForTesting() ?? null]);
+				parentPort.postMessage([result.includes('Hello World'), servicePidForTesting() ?? null]);
 			`, { eval: true });
 				worker.once('message', resolve);
 				worker.once('error', reject);
 			},
 		);
 		expect(ok).toBe(true);
-		expect(workerServicePid).toBe(null);
+		expect(workerServicePid).toBeGreaterThan(0);
+		expect(workerServicePid).not.toBe(servicePidForTesting());
 	});
 }, { parallel: false });

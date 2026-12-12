@@ -343,8 +343,7 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 	private func validateOutputRouting() throws {
 		if outputFile != nil {
 			guard output == nil else { throw ValidationError("--output-file cannot be combined with -o") }
-			guard !merge else { throw ValidationError("--output-file cannot be combined with --merge") }
-			guard files.count == 1 else { throw ValidationError("--output-file requires exactly one input") }
+			guard merge || files.count == 1 else { throw ValidationError("--output-file requires exactly one input") }
 		}
 		let multipleInputs = resolveImageSources(files: files).count > 1
 		if merge {
@@ -388,10 +387,10 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 		if sources.contains(.stdin) {
 			throw ValidationError("`--merge` does not support stdin input. Pass file paths in the desired page order.")
 		}
-		guard let output else {
+		guard let output = outputFile ?? output else {
 			throw ValidationError("`--merge` requires -o <file.pdf> or -o -.")
 		}
-		if output == "-" {
+		if outputFile == nil && output == "-" {
 			if FileHandle.standardOutput.isTerminal {
 				throw ValidationError(
 					"Refusing to write a PDF to the terminal. Pass -o <file.pdf>, or redirect stdout (-o -)."
@@ -403,7 +402,7 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 		let mode: OutputMode
 		try validateOutputModeSupportsSources(.static(output), files: files)
 		do {
-			mode = try parseOutputValue(output)
+			mode = try outputFile.map { OutputMode.static($0) } ?? parseOutputValue(output)
 		} catch let error as MessageError {
 			throw ValidationError(error.message)
 		}
@@ -482,6 +481,7 @@ public struct SearchablePDFCommand: AsyncParsableCommand {
 	}
 
 	private func resolvedMergeOutputPath() throws -> String {
+		if let outputFile { return outputFile }
 		guard let output, output != "-" else {
 			throw MessageError("--merge requires a fixed output path")
 		}

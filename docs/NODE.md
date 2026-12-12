@@ -7,68 +7,62 @@ npm install mac-ocr
 ```
 
 ```ts
-import { ocr, createSearchablePdf, supportedLanguages } from 'mac-ocr'
+import { ocr, streamOcr, textRegions, markdown, createSearchablePdf, supportedLanguages } from 'mac-ocr'
 ```
 
 ## Input
 
-`ocr`, `ocr.pages`, and the bytes overload of `createSearchablePdf` take image or PDF **bytes**, a `Buffer`, `Uint8Array`, or `ArrayBuffer`. Images can be any format macOS decodes (PNG, JPEG, TIFF, HEIC, GIF, BMP, etc.). Read files or fetch URLs in your own code and pass the bytes. Keep the bytes unchanged until the returned Promise settles or async iteration finishes. For local file-to-file PDF output, pass an object with `inputPath` and `outputPath` to `createSearchablePdf`.
-
-```ts
-import fs from 'node:fs/promises'
-const result = await ocr(await fs.readFile('receipt.jpg'))
-```
+Pass a local path string, a `file:` URL object, or complete image or PDF bytes (`Buffer`, `Uint8Array`, or `ArrayBuffer`). Relative paths resolve against the working directory. Strings are literal filenames, including `-`. Fetch remote files yourself. Keep bytes unchanged until the operation finishes.
 
 ## `ocr(input, options?)`
 
-Recognizes text in a single image or single-page PDF. Returns `Promise<OcrResult>`.
-
 ```ts
-const { text, observations, width, height } = await ocr(bytes)
+const text = await ocr('book.pdf')
+const chapter = await ocr('book.pdf', { page: 3, format: markdown() })
 ```
 
-Throws a `MacOcrError` (`kind: 'usage'`) if `input` is a **multi-page** PDF — use `ocr.pages` for those.
+The default result is a string with `\n\n` between pages. `markdown()` uses document layout recognition on macOS 26 or later and also returns a string. It does not support `fast: true` or positive `confidence`.
 
-## `ocr.pages(input, options?)`
-
-OCRs every page of a (possibly multi-page) PDF. The return value is a plain `AsyncIterable<OcrResult>`:
+For locations and confidence scores, reuse a format across calls:
 
 ```ts
-// Stream pages as each finishes — bounded memory, early results:
-for await (const page of ocr.pages(pdfBytes)) {
-  console.log(page.page, '/', page.pageCount, page.text)
+const format = textRegions({ includeWordBounds: true, alternatives: 2 })
+const pages = await ocr('book.pdf', { format })
+for (const page of pages) {
+  for (const region of page.regions) {
+    console.log(region.text, region.confidence, region.bounds, region.words)
+  }
 }
-
-// …or collect all pages into an array:
-const pages = await Array.fromAsync(ocr.pages(pdfBytes))   // OcrResult[]
 ```
 
-Works on single-page inputs too (yields one result). The subprocess only spawns when iteration starts, and each returned value can be consumed once — call `ocr.pages()` again to re-read. If the CLI exits cleanly but any announced page failed to arrive (an unparseable line), the iteration throws a `parse`-kind error rather than silently dropping pages.
+`textRegions()` returns a format that makes `ocr()` resolve to `TextRegionsPage[]`, even for one image. Each region has `text`, `confidence` and `bounds`. Set `includeWordBounds: true` for `words` with `text` and `bounds`. All bounds use `{ x, y, width, height }` normalized to 0 through 1 from the top left. `alternatives` accepts an integer from 0 through 9 and limits the number of additional readings per region (default 0). Each alternative has `text` and `confidence` and excludes the best candidate.
+
+## `streamOcr(inputs, options?)`
+
+Pass one document or a synchronous or asynchronous iterable of documents. Each item must be a complete input. A file stream that yields chunks of one PDF is not a document stream.
+
+```ts
+import { glob } from 'node:fs/promises'
+
+for await (const page of streamOcr(glob('scans/**/*.{pdf,png}'))) {
+  console.log(page.inputIndex, page.page, page.pageCount, page.text)
+}
+```
+
+Pages arrive in input order with a zero-based `inputIndex`, one-based `page`, original `pageCount`, display-oriented pixel `width` and `height`, and `text`. The same page fields except `inputIndex` appear in collected `TextRegionsPage` results. Pass `format: textRegions()` to include `regions` on streamed pages.
+
+The iterator starts work on demand. It requests the next page only when you advance and finishes the current document before pulling another. `break` closes the worker. An error stops iteration. For large inputs, prefer paths: PDFs open directly from disk, while byte inputs require a whole document and its base64 encoding.
 
 ## `createSearchablePdf(input, options?)`
 
-Produces a searchable PDF — the same content with an invisible, selectable OCR text layer — and returns its bytes as a `Promise<Uint8Array>`.
-
 ```ts
-const pdf = await createSearchablePdf(scanBytes)
-await fs.writeFile('scan.ocr.pdf', pdf)
+const bytes = await createSearchablePdf('scan.jpg')
+await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'output/book.pdf' })
 ```
 
-Born-digital pages keep their existing text; image/scanned pages get the layer. A fully born-digital PDF is returned byte-for-byte (annotations, links, form fields, and outlines preserved); when any page needs OCR, the rewrite preserves page content but not annotations or outlines. The full PDF is returned at once (it is not streamed).
+Pass one input or a non-empty array to merge in order. Merging stages byte inputs in temporary files and passes local paths directly. Without `output`, the promise resolves to a complete `Uint8Array`. With a literal output path or `file:` URL object it resolves to `void` after publication.
 
-## `createSearchablePdf({ inputPath, outputPath, ...options })`
-
-Writes a searchable PDF from a local image/PDF file to a local output file. Returns `Promise<void>` after finalization, closure, and atomic publication. Both paths are required; recognition/PDF options and `signal` belong in the same object. A second options argument is rejected. File-to-bytes and bytes-to-file combinations are not supported.
-
-```ts
-await createSearchablePdf({
-  inputPath: 'scan.pdf',
-  outputPath: 'output/scan.ocr.pdf',
-  ocrStrategy: 'standard',
-})
-```
-
-Both paths must be non-empty strings. Relative paths resolve against the calling process's working directory. Paths are literal: URLs, stdin/stdout sentinels, output templates, and directory-output shorthand have no special meaning. Brackets and spaces are allowed in filenames. Input/output aliases are rejected with `TypeError`, including normalized identical paths and existing symlink/hard-link aliases. Filesystem checks compare device and inode identity and propagate errors other than an absent destination. The caller must not concurrently replace the input or destination during these checks and processing.
+Paths do not expand templates or infer directory output. The destination must differ from every source, including existing hard links and symlinks. Do not replace paths during processing.
 
 Missing parent directories are created. Output is finalized and closed in a unique sibling `.<destination-name>.<uuid>.tmp`, then atomically renamed over the destination. Before publication, failures preserve an existing destination. Normal errors clean up the temporary file; process termination can leave it behind. Completion does not guarantee durability across power failure. Debug sidecars, when enabled, are published separately from the PDF. A debug sidecar that aliases the input is rejected by native validation.
 
@@ -87,7 +81,7 @@ const fastLanguages = await supportedLanguages({ fast: true })
 
 ## Options
 
-`ocr`, `ocr.pages`, and both `createSearchablePdf` overloads share these (all optional):
+`ocr`, `streamOcr`, and both `createSearchablePdf` overloads share these (all optional):
 
 | Option | Type | Effect |
 |---|---|---|
@@ -102,11 +96,12 @@ const fastLanguages = await supportedLanguages({ fast: true })
 | `password` | `string` | Password for an encrypted PDF (falls back to `MAC_OCR_PDF_PASSWORD`). Never included in process arguments (`argv`) |
 | `signal` | `AbortSignal` | Abort this operation |
 
-`ocr` and `ocr.pages` additionally accept:
+`ocr` and `streamOcr` additionally accept:
 
 | Option | Type | Effect |
 |---|---|---|
-| `maxCandidates` | `number` | Alternative text candidates per observation (`1`–`10`, default `1`) |
+| `page` | `number` | Select one page per input, starting at 1. An out-of-range page fails the operation. |
+| `format` | `MarkdownFormat` \| `TextRegionsFormat` | Use `markdown()` or `textRegions()` instead of plain text. |
 
 Both `createSearchablePdf` overloads additionally accept:
 
@@ -132,34 +127,16 @@ Normalized, top-left origin. Three accepted forms:
 
 Object and tuple forms are validated by Node before OCR begins. Invalid values throw `RangeError` or `TypeError`.
 
-## Result types
+## Migrating from v1
 
-```ts
-type OcrResult = {
-  page: number          // 1-based page index (always 1 for images)
-  pageCount: number     // total page count (always 1 for images)
-  width: number         // display-oriented pixel width (honors EXIF orientation)
-  height: number        // display-oriented pixel height
-  text: string          // every observation's text joined by newlines
-  observations: Observation[]
-}
-
-type Observation = {
-  text: string                                          // best candidate
-  confidence: number                                    // 0–1
-  boundingBox: BoundingBox                              // normalized 0–1, top-left origin
-  candidates?: { text: string; confidence: number }[]  // only when maxCandidates > 1
-  requestRevision: number                               // Vision model revision
-}
-
-type BoundingBox = { x: number; y: number; width: number; height: number }
-```
-
-Bounding boxes are normalized `0`–`1`, top-left origin. Convert to pixels by multiplying by the result's `width`/`height` — see [Coordinates](./CLI.md#coordinates).
+- Use `await ocr(input)` instead of `(await ocr(input)).text`. Multi-page PDFs are accepted.
+- Replace `ocr.pages(input)` with `streamOcr(input)`. For observations, pass `format: textRegions()` and read `regions` and `bounds` instead of `observations` and `boundingBox`.
+- Replace `maxCandidates: n` with `format: textRegions({ alternatives: n - 1 })`. The best reading lives on the region itself.
+- Replace `createSearchablePdf({ inputPath, outputPath })` with `createSearchablePdf(inputPath, { output: outputPath })`.
 
 ## Errors
 
-Failures throw a `MacOcrError`:
+Native failures throw `MacOcrError`. Node input validation and filesystem checks can throw standard JavaScript or system errors.
 
 ```ts
 import { MacOcrError } from 'mac-ocr'
@@ -178,13 +155,13 @@ try {
 
 | `kind` | When |
 |---|---|
-| `usage` | Bad input/options (exit 64), or a multi-page PDF passed to `ocr()` (detected by the wrapper — `exitCode` is `null`) |
+| `usage` | Invalid native options or page selection |
 | `unavailable` | A feature isn't available on this macOS version |
 | `runtime` | Recognition or I/O failure, queue capacity exceeded (`code: 'queue_capacity_exceeded'`), or the binary was killed by a signal that wasn't your `AbortSignal` |
 | `internal` | An unexpected CLI failure |
 | `abort` | Cancelled via your `AbortSignal` — never anything else |
 | `spawn` | The binary couldn't be started |
-| `parse` | The binary's output couldn't be parsed, or pages were missing — `ocr.pages()` verifies every page announced by `pageCount` actually arrived |
+| `parse` | Invalid service response or unexpected page sequence |
 
 ## Cancellation
 
@@ -194,7 +171,7 @@ setTimeout(() => controller.abort(), 5_000)
 await ocr(bytes, { signal: controller.signal })   // rejects with MacOcrError, kind 'abort'
 ```
 
-Queued `ocr()` calls stop waiting immediately when aborted. An active call can take up to five seconds to stop. Aborted calls reject with `MacOcrError` kind `abort`.
+Queued `ocr()` calls stop waiting immediately when aborted. Aborting active recognition stops its worker. If your async input producer is waiting for I/O, pass the same signal to that I/O so it can stop too. Aborted calls reject with `MacOcrError` kind `abort`.
 
 ## Concurrency
 
@@ -204,11 +181,9 @@ The waiting queue accepts up to 512 calls and a conservative 64 MiB memory budge
 
 ## Runtime behavior
 
-Main-thread `ocr()` calls in one Node process share an internal native service. It does not keep Node alive while idle and is replaced after a crash or an unresponsive cancellation. Each Node process has its own service.
+`ocr()` shares a serial native service within a module instance. The idle service lets Node exit. Each `streamOcr()` iterator starts its own service so a paused consumer cannot block other calls. Each searchable PDF or language request runs a separate process.
 
-Worker-thread calls, `ocr.pages()`, both `createSearchablePdf()` overloads, and `supportedLanguages()` run as one-shot processes. Abort and await active worker calls before forcibly terminating a worker, because termination can skip JavaScript cleanup while the one-shot child finishes.
-
-API passwords never enter `argv`: shared `ocr()` calls send inputs and passwords through its internal stdin stream, while one-shot APIs use `MAC_OCR_PDF_PASSWORD`. The `createSearchablePdf()` file overload opens the supplied local input directly.
+Recognition sends passwords through the service's stdin. Searchable PDF creation uses `MAC_OCR_PDF_PASSWORD`.
 
 ## Tree-shaking
 
