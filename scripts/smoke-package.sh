@@ -31,9 +31,10 @@ fi
 node --input-type=module <<'NODE'
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { createSearchablePdf, ocr, streamOcr, textRegions } from 'mac-ocr';
+import { createSearchablePdf, detectOrientation, ocr, streamOcr, textRegions } from 'mac-ocr';
 
 assert.match(await ocr('table.png'), /Pencils/i);
+assert.equal(await detectOrientation(await fs.readFile('table.png')), 0);
 const [page] = await ocr('table.png', { format: textRegions() });
 assert.ok(page.regions.some(region => /Pencils/i.test(region.text)));
 
@@ -42,6 +43,8 @@ assert.deepEqual(pages.map(item => item.page), [1, 2]);
 assert.match(pages[0].text, /Garden/i);
 assert.match(pages[1].text, /Harbor/i);
 
-await createSearchablePdf('table.png', { output: 'searchable.pdf' });
+const options = { output: 'searchable.pdf', overwrite: false };
+await createSearchablePdf('table.png', options);
+await assert.rejects(createSearchablePdf('table.png', options), { code: 'output_exists' });
 assert.equal((await fs.readFile('searchable.pdf')).toString('ascii', 0, 5), '%PDF-');
 NODE

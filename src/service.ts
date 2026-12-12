@@ -4,16 +4,19 @@ import type { Readable, Writable } from 'node:stream';
 import { buildArgs } from './args.ts';
 import { MacOcrError, type MacOcrErrorKind } from './errors.ts';
 import { binaryPath } from './process.ts';
-import { normalizeInput } from './input.ts';
+import { inputSize, normalizeInput } from './input.ts';
+import { createQueue } from './queue.ts';
 import type {
 	Input, Inputs, OcrOptions, OcrPage, StreamPage, TextRegionsPage,
 } from './types.ts';
 
 type Page = OcrPage | TextRegionsPage;
+type Correction = 0 | 90 | 180 | 270 | null;
+type ServiceResult = Page | Correction;
 type Collected = string | TextRegionsPage[];
 
 type ServiceResponse = {
-	result?: Page;
+	result?: ServiceResult;
 	error?: {
 		kind: MacOcrErrorKind;
 		code?: string;
@@ -23,17 +26,13 @@ type ServiceResponse = {
 	};
 };
 
-type QueuedRequest = {
-	input: Buffer | string;
-	size: number;
-	options: ReturnType<typeof prepare>;
-	resolve: (result: Collected) => void;
-	reject: (error: unknown) => void;
-	abortSubscription?: ReturnType<typeof addAbortListener>;
+type Slot = {
+	worker?: Worker;
+	timer?: NodeJS.Timeout;
 };
 
 type ActiveRequest = {
-	resolve: (result: Page) => void;
+	resolve: (result: ServiceResult) => void;
 	reject: (error: unknown) => void;
 	cleanup: () => void;
 };
@@ -50,12 +49,9 @@ type Worker = {
 };
 
 const maxStderrChars = 64 * 1024;
-const maxQueuedRequests = 512;
-const maxQueuedBytes = 64 * 1024 * 1024;
-const queue: QueuedRequest[] = [];
-let queuedBytes = 0;
-let worker: Worker | undefined;
-let draining = false;
+const slots = Array.from({ length: 4 }, (): Slot => ({}));
+const queue = createQueue('ocr', slots);
+const streamWorkers = new Set<Worker>();
 
 const abortError = (): MacOcrError => new MacOcrError('mac-ocr ocr was aborted', { kind: 'abort' });
 
@@ -71,14 +67,6 @@ const unrefWorker = (target: Worker): void => {
 	(subprocess.stderr as Readable & { unref?: () => void }).unref?.();
 };
 
-const rejectAllQueued = (error: unknown): void => {
-	queuedBytes = 0;
-	for (const request of queue.splice(0)) {
-		request.abortSubscription?.[Symbol.dispose]();
-		request.reject(error);
-	}
-};
-
 const settleActive = (target: Worker, response: ServiceResponse): void => {
 	const { active } = target;
 	if (!active) {
@@ -88,7 +76,7 @@ const settleActive = (target: Worker, response: ServiceResponse): void => {
 	active.cleanup();
 	unrefWorker(target);
 
-	if (response?.result) {
+	if (response?.result !== undefined) {
 		active.resolve(response.result);
 		return;
 	}
@@ -106,23 +94,17 @@ const settleActive = (target: Worker, response: ServiceResponse): void => {
 	active.reject(error);
 };
 
-const killWorker = (target: Worker, failure?: MacOcrError, rejectQueue = false): void => {
+const killWorker = (target: Worker, failure?: MacOcrError): void => {
 	if (target.closed) {
 		return;
 	}
 	target.closed = true;
 	target.failure = failure;
-	if (worker === target) {
-		worker = undefined;
-		if (rejectQueue && failure) {
-			rejectAllQueued(failure);
-		}
-	}
+	target.subprocess.ref();
 	target.subprocess.stdin.destroy();
 	target.subprocess.stdout.destroy();
 	target.subprocess.stderr.destroy();
 	target.subprocess.kill('SIGKILL');
-	target.subprocess.unref();
 
 	const { active } = target;
 	target.active = undefined;
@@ -198,7 +180,6 @@ const spawnWorker = (): Worker => {
 				stderr: nextWorker.stderr.trim(),
 				cause: error,
 			}),
-			true,
 		);
 	});
 	subprocess.once('close', (code, signal) => {
@@ -216,11 +197,11 @@ const spawnWorker = (): Worker => {
 	return nextWorker;
 };
 
-const readPage = (
+const readResult = (
 	currentWorker: Worker,
 	payload: string,
 	signal?: AbortSignal,
-): Promise<Page> => new Promise((resolve, reject) => {
+): Promise<ServiceResult> => new Promise((resolve, reject) => {
 	if (signal?.aborted) {
 		reject(abortError());
 		return;
@@ -272,6 +253,12 @@ const prepare = (options?: OcrOptions) => {
 	};
 };
 
+const invalidResult = (worker: Worker, message: string): never => {
+	const error = new MacOcrError(message, { kind: 'parse' });
+	killWorker(worker, error);
+	throw error;
+};
+
 async function* recognize(
 	target: Worker,
 	input: string | Buffer,
@@ -283,14 +270,15 @@ async function* recognize(
 	}, normalizeUnicode);
 	let count: number | undefined;
 	for (let page = request.page ?? 1; ; page += 1) {
-		const result = await readPage(target, payload, signal);
+		const result = await readResult(target, payload, signal);
+		if (!result || typeof result !== 'object') {
+			return invalidResult(target, `Invalid response for page ${page}`);
+		}
 		count ??= result.pageCount;
 		if (!Number.isSafeInteger(count) || result.pageCount !== count || count < page
 			|| result.page !== page || typeof result.text !== 'string'
 			|| (request.regions && !('regions' in result && Array.isArray(result.regions)))) {
-			const error = new MacOcrError(`Invalid response for page ${page}`, { kind: 'parse' });
-			killWorker(target, error);
-			throw error;
+			return invalidResult(target, `Invalid response for page ${page}`);
 		}
 		payload = 'next';
 		yield result;
@@ -300,8 +288,11 @@ async function* recognize(
 	}
 }
 
-const collect = async ({ input, options }: QueuedRequest): Promise<Collected> => {
-	worker ??= spawnWorker();
+const collect = async (
+	worker: Worker,
+	input: string | Buffer,
+	options: ReturnType<typeof prepare>,
+): Promise<Collected> => {
 	const text: string[] = [];
 	const pages: TextRegionsPage[] = [];
 	for await (const page of recognize(worker, input, options)) {
@@ -312,6 +303,19 @@ const collect = async ({ input, options }: QueuedRequest): Promise<Collected> =>
 		}
 	}
 	return options.request.regions ? pages : text.join('\n\n');
+};
+
+const spawnStreamWorker = () => {
+	if (streamWorkers.size >= 4) {
+		throw new MacOcrError('mac-ocr stream capacity exceeded', {
+			kind: 'runtime',
+			code: 'queue_capacity_exceeded',
+		});
+	}
+	const worker = spawnWorker();
+	streamWorkers.add(worker);
+	worker.subprocess.once('close', () => streamWorkers.delete(worker));
+	return worker;
 };
 
 export const streamWithService = (inputs: Inputs, options?: OcrOptions) => {
@@ -337,7 +341,7 @@ export const streamWithService = (inputs: Inputs, options?: OcrOptions) => {
 					throw abortError();
 				}
 				const input = normalizeInput(document);
-				target ??= spawnWorker();
+				target ??= spawnStreamWorker();
 				for await (const page of recognize(target, input, prepared)) {
 					yield {
 						inputIndex,
@@ -353,7 +357,6 @@ export const streamWithService = (inputs: Inputs, options?: OcrOptions) => {
 			subscription?.[Symbol.dispose]();
 			if (target) {
 				killWorker(target);
-				target.subprocess.ref();
 				await target.exit;
 			}
 		}
@@ -361,78 +364,74 @@ export const streamWithService = (inputs: Inputs, options?: OcrOptions) => {
 	return stream();
 };
 
-const drainQueue = async (): Promise<void> => {
-	draining = true;
-	try {
-		while (queue.length > 0) {
-			const request = queue.shift()!;
-			queuedBytes -= request.size;
-			request.abortSubscription?.[Symbol.dispose]();
-			request.abortSubscription = undefined;
-			try {
-				request.resolve(await collect(request));
-			} catch (error) {
-				request.reject(error);
-			}
+const withWorker = <Result>(
+	source: string | Buffer,
+	signal: AbortSignal | undefined,
+	run: (worker: Worker) => Promise<Result>,
+) => queue.run(inputSize(source), signal, async (slot) => {
+	clearTimeout(slot.timer);
+	if (slot.worker?.closed) {
+		await slot.worker.exit;
+		if (signal?.aborted) {
+			throw abortError();
 		}
-	} finally {
-		draining = false;
 	}
-};
+	if (!slot.worker) {
+		slot.worker = spawnWorker();
+		slot.worker.subprocess.once('close', () => {
+			clearTimeout(slot.timer);
+			slot.worker = undefined;
+			slot.timer = undefined;
+		});
+	}
+	const { worker } = slot;
+	try {
+		return await run(worker);
+	} finally {
+		if (worker.closed) {
+			await worker.exit;
+		} else {
+			slot.timer = setTimeout(() => killWorker(worker), 30_000).unref();
+		}
+	}
+});
 
 export const ocrWithService = async (input: Input, options?: OcrOptions): Promise<Collected> => {
 	const source = normalizeInput(input);
-	const size = typeof source === 'string' ? Buffer.byteLength(source) : source.byteLength;
-	const signal = options?.signal;
-	if (signal?.aborted) {
-		throw abortError();
-	}
-	const exceedsCount = queue.length >= maxQueuedRequests;
-	const exceedsBytes = queue.length > 0 && queuedBytes + size > maxQueuedBytes;
-	if (exceedsCount || exceedsBytes) {
-		throw new MacOcrError(
-			`mac-ocr OCR queue capacity exceeded (${queue.length}/${maxQueuedRequests} requests, ${queuedBytes}/${maxQueuedBytes} bytes queued)`,
-			{
-				kind: 'runtime',
-				code: 'queue_capacity_exceeded',
-			},
-		);
-	}
-
-	const { promise, resolve, reject } = Promise.withResolvers<Collected>();
-	const request: QueuedRequest = {
-		input: source,
-		size,
-		options: prepare(options),
-		resolve,
-		reject,
-	};
-	if (signal) {
-		request.abortSubscription = addAbortListener(signal, () => {
-			const index = queue.indexOf(request);
-			if (index !== -1) {
-				queue.splice(index, 1);
-				queuedBytes -= request.size;
-				request.abortSubscription?.[Symbol.dispose]();
-				reject(abortError());
-			}
-		});
-	}
-	queuedBytes += size;
-	queue.push(request);
-	if (!draining) {
-		drainQueue().catch(rejectAllQueued);
-	}
-	return promise;
+	const prepared = prepare(options);
+	return withWorker(source, prepared.signal, worker => collect(worker, source, prepared));
 };
 
-export const stopService = (): void => {
-	rejectAllQueued(new MacOcrError('mac-ocr service stopped', { kind: 'runtime' }));
-	if (worker) {
-		killWorker(worker);
-	}
-};
-
-export const servicePidForTesting = (): number | undefined => (
-	worker && !worker.closed && worker.pid > 0 ? worker.pid : undefined
+export const orientationWithService = (
+	source: Buffer,
+	args: string[],
+	signal?: AbortSignal,
+): Promise<Correction> => (
+	withWorker(source, signal, async (worker) => {
+		const payload = JSON.stringify({
+			detectOrientation: true,
+			arguments: args,
+			input: source.toString('base64'),
+		}, normalizeUnicode);
+		const result = await readResult(worker, payload, signal);
+		if (result === null || result === 0 || result === 90 || result === 180 || result === 270) {
+			return result;
+		}
+		return invalidResult(worker, 'Invalid orientation response');
+	})
 );
+
+export const stopService = async (): Promise<void> => {
+	queue.rejectWaiting(new MacOcrError('mac-ocr service stopped', { kind: 'runtime' }));
+	for (const slot of slots) {
+		clearTimeout(slot.timer);
+		if (slot.worker) {
+			killWorker(slot.worker);
+		}
+	}
+	await Promise.all(slots.map(slot => slot.worker?.exit));
+};
+
+export const servicePidForTesting = (): number | undefined => slots.find(
+	({ worker }) => worker && !worker.closed && worker.pid > 0,
+)?.worker?.pid;

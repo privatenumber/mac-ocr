@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cli } from 'cleye';
@@ -16,7 +17,7 @@ type FixtureResult = {
 	cer: number;
 	wordRecall: number;
 	orderError: number;
-	seconds: number;
+	seconds?: number;
 };
 
 type Report = {
@@ -53,19 +54,25 @@ const discoverFixtures = async (): Promise<string[]> => {
 	return [...inputs.values()];
 };
 
-const recognize = async (name: string, expected: string): Promise<FixtureResult> => {
-	const start = performance.now();
-	const { stdout } = await spawn(binary, [fileURLToPath(new URL(name, fixturesDirectory)), '--format', 'json']);
-	const seconds = (performance.now() - start) / 1000;
-	const results = JSON.parse(stdout) as Array<{ text: string }>;
-	const text = results.map(result => result.text).join('\n');
-	return {
-		text,
-		cer: characterErrorRate(text, expected),
-		wordRecall: wordRecall(text, expected),
-		orderError: orderError(text, expected),
-		seconds,
-	};
+const score = (text: string, expected: string): FixtureResult => ({
+	text,
+	cer: characterErrorRate(text, expected),
+	wordRecall: wordRecall(text, expected),
+	orderError: orderError(text, expected),
+});
+
+const extractTextLayer = async (input: string): Promise<string> => {
+	await using directory = await fs.mkdtempDisposable(path.join(os.tmpdir(), 'mac-ocr-quality-'));
+	const helper = fileURLToPath(new URL('pdf.swift', import.meta.url));
+	const output = path.join(directory.path, 'output.pdf');
+	let source = input;
+	if (input.endsWith('.pdf')) {
+		source = path.join(directory.path, 'scan.pdf');
+		await spawn('swift', [helper, input, source]);
+	}
+	await spawn(binary, ['searchable-pdf', source, '-o', output]);
+	const { stdout } = await spawn('swift', [helper, output]);
+	return stdout;
 };
 
 const compareReports = (report: Report, baseline: Report): void => {
@@ -111,7 +118,7 @@ const argv = cli({
 		},
 	},
 	help: {
-		description: 'Run OCR quality harness against generated fixtures',
+		description: 'Measure OCR and searchable PDF text quality against fixture transcripts',
 	},
 });
 
@@ -140,8 +147,17 @@ if (names[0]) {
 }
 
 for (const name of names) {
+	const input = fileURLToPath(new URL(name, fixturesDirectory));
 	const expected = await fs.readFile(new URL(`${path.parse(name).name}.txt`, fixturesDirectory), 'utf8');
-	report.fixtures[name] = await recognize(name, expected);
+	const start = performance.now();
+	const { stdout } = await spawn(binary, [input, '--format', 'json']);
+	const seconds = (performance.now() - start) / 1000;
+	const results = JSON.parse(stdout) as Array<{ text: string }>;
+	report.fixtures[name] = {
+		...score(results.map(result => result.text).join('\n'), expected),
+		seconds,
+	};
+	report.fixtures[`PDFKit/${name}`] = score(await extractTextLayer(input), expected);
 }
 
 const rows = Object.entries(report.fixtures).map(([fixture, result]) => [
@@ -149,7 +165,7 @@ const rows = Object.entries(report.fixtures).map(([fixture, result]) => [
 	result.cer.toFixed(4),
 	result.wordRecall.toFixed(4),
 	result.orderError.toFixed(4),
-	result.seconds.toFixed(2),
+	result.seconds?.toFixed(2) ?? '-',
 ]);
 
 process.stdout.write(`macOS ${report.environment.macOS}, ${report.environment.arch}, ${report.environment.commit}\n\n`);

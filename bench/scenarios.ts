@@ -149,7 +149,7 @@ export const measureSearchablePdf = async (
 	const runBytesCase = async (
 		name: string,
 		bytes: Buffer,
-		options?: Omit<SearchablePdfOptions, 'output'>,
+		options?: Omit<SearchablePdfOptions, 'output' | 'overwrite'>,
 	) => {
 		const start = performance.now();
 		const pdf = await createSearchablePdf(bytes, options);

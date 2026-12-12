@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createFixture } from 'fs-fixture';
 import type * as WrapperApiModule from '../src/index.ts';
@@ -57,17 +56,8 @@ export const importWrapper = async (
 		/** Unique per call — usable as a `pgrep -f` pattern for shim processes. */
 		binaryPath: fixture.getPath('bin/mac-ocr'),
 		[Symbol.asyncDispose]: async () => {
-			const pid = serviceApi.servicePidForTesting();
-			const pids = pid === undefined ? [] : [pid];
-			serviceApi.stopService();
 			try {
-				const deadline = Date.now() + 2000;
-				while (pids.some(processExists) && Date.now() < deadline) {
-					await setTimeout(20);
-				}
-				if (pids.some(processExists)) {
-					throw new Error(`Service process did not stop: ${pids.join(', ')}`);
-				}
+				await serviceApi.stopService();
 			} finally {
 				await fixture.rm();
 			}

@@ -14,3 +14,7 @@ export const localPath = (input: string | URL): string => {
 export const normalizeInput = (input: Input): string | Buffer => (
 	typeof input === 'string' || input instanceof URL ? localPath(input) : toBuffer(input)
 );
+
+export const inputSize = (source: string | Buffer): number => (
+	typeof source === 'string' ? Buffer.byteLength(source) : source.buffer.byteLength
+);

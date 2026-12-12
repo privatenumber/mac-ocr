@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { localPath, normalizeInput } from './input.ts';
+import { inputSize, localPath, normalizeInput } from './input.ts';
+import { createQueue } from './queue.ts';
 import { buildArgs } from './args.ts';
 import { MacOcrError } from './errors.ts';
 import { collectStdout, spawnBinary, waitForExit } from './process.ts';
@@ -18,6 +19,7 @@ const valueArgument = (flag: string, value?: number | string): string[] => (
 const buildSearchablePdfArgs = (options?: SearchablePdfOptions): string[] => [
 	'searchable-pdf',
 	...buildArgs(options),
+	...flagArgument('--no-overwrite', options?.overwrite === false),
 	...flagArgument('--ocr-all-pages', options?.ocrAllPages),
 	...valueArgument('--image-quality', options?.imageQuality),
 	...valueArgument('--image-page-dpi', options?.imagePageDpi),
@@ -42,6 +44,7 @@ const destinationStat = async (outputPath: string) => {
 };
 
 type PdfInput = Input | readonly Input[];
+const queue = createQueue('searchable-pdf', [{}, {}]);
 
 export function createSearchablePdf(
 	input: PdfInput,
@@ -62,7 +65,11 @@ export async function createSearchablePdf(
 	if (arguments.length > 2 || 'inputPath' in options || 'outputPath' in options) {
 		throw new TypeError('Expected createSearchablePdf(input, { output })');
 	}
-	const { signal, password } = options;
+	if (options.overwrite !== undefined && (options.output === undefined || typeof options.overwrite !== 'boolean')) {
+		throw new TypeError('Expected a boolean overwrite option with file output.');
+	}
+	const { signal } = options;
+	const password = options.password || process.env.MAC_OCR_PDF_PASSWORD;
 	checkAborted(signal);
 	const output = options.output === undefined ? undefined : localPath(options.output);
 	const sources = Array.from(Array.isArray(input) ? input : [input], normalizeInput);
@@ -70,6 +77,17 @@ export async function createSearchablePdf(
 		throw new TypeError('Expected at least one image or PDF.');
 	}
 	const args = buildSearchablePdfArgs(options);
+	const size = sources.reduce((total, source) => total + inputSize(source), 0);
+	return queue.run(size, signal, () => writePdf(sources, args, output, password, signal));
+}
+
+const writePdf = async (
+	sources: (string | Buffer)[],
+	args: string[],
+	output?: string,
+	password?: string,
+	signal?: AbortSignal,
+) => {
 	if (output) {
 		const destination = await destinationStat(output);
 		for (const source of sources) {
@@ -122,4 +140,4 @@ export async function createSearchablePdf(
 			});
 		}
 	}
-}
+};

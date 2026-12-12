@@ -6,6 +6,30 @@ import { fixtureData } from '../utils.ts';
 const pdfHeader = (bytes: Uint8Array): string => Buffer.from(bytes.subarray(0, 5)).toString('utf8');
 
 await describe('createSearchablePdf', () => {
+	test('refuses to replace existing files for single and merged output', async () => {
+		await using fixture = await createFixture({});
+		const output = fixture.getPath('out.pdf');
+		const image = fixtureData('hello.png');
+		await createSearchablePdf(image, {
+			output,
+			overwrite: false,
+		});
+		expect(await ocr(output)).toBe('Hello World');
+		await fixture.writeFile('out.pdf', 'previous output');
+		for (const input of [image, [image, image]]) {
+			await expect(createSearchablePdf(input, {
+				output,
+				overwrite: false,
+			}))
+				.rejects.toMatchObject({
+					kind: 'runtime',
+					code: 'output_exists',
+				});
+			expect(await fixture.readFile('out.pdf', 'utf8')).toBe('previous output');
+			expect(await fixture.readdir('.')).toStrictEqual(['out.pdf']);
+		}
+	});
+
 	test('merges paths and bytes in order into a literal file', async () => {
 		await using fixture = await createFixture({});
 		const output = fixture.getPath('[name].pdf');

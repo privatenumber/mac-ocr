@@ -8,7 +8,12 @@ This contributor harness measures OCR text against expected text across dense re
 - `wordRecall`: content only, ignoring order, measured as the fraction of expected word tokens (segmented via `Intl.Segmenter`) present in the output with repeated words counted.
 - `orderError`: order only, measured over word tokens that are unique in both texts and recognized correctly. It is 0 for the same order and 1 for fully reversed order.
 
-The first fixture is run once untimed to warm Vision up.
+Run `pnpm quality` to score each fixture twice against the same `.txt` transcript:
+
+- The filename alone identifies plain OCR (`mac-ocr --format json`). Only this row reports seconds. The harness runs the first fixture once untimed to warm up Vision.
+- `PDFKit/<filename>` identifies text extracted by PDFKit from `mac-ocr searchable-pdf` output. The harness rasterizes PDF inputs into temporary image-only PDFs first so native text cannot bypass OCR or mask missing words.
+
+Word recall catches lost word boundaries: extracting `helloworld` instead of `hello world` loses both words even though CER counts only one missing space.
 
 ## Corpus & provenance
 
@@ -34,11 +39,11 @@ To regenerate the synthetic fixtures, run `swift scripts/generate-quality-fixtur
 
 ## Before and after
 
-1. On the base commit, run `pnpm quality -- --save $TMPDIR/base.json`.
-2. On your branch, run `pnpm quality -- --compare $TMPDIR/base.json`.
-3. Run both on the same machine. Close other Vision workloads first.
+1. Close other Vision workloads. Use the same machine, harness and fixtures for both runs.
+2. On the base commit, run `pnpm quality --save "$TMPDIR/base.json"`.
+3. On your branch, run `pnpm quality --compare "$TMPDIR/base.json"`.
 
-The comparison fails if CER grows by more than 0.005, word recall drops by more than 0.005, or a fixture is missing on either side. Text changes are reported even when metrics are unchanged. Timing is informational and never gates the comparison.
+The comparison checks each row independently. It fails if CER grows by more than 0.005, word recall drops by more than 0.005, or a row is missing on either side. Regenerate OCR-only baselines to include the PDFKit rows. Text changes are reported even when metrics are unchanged. Timing is informational and never gates the comparison.
 
 ## Limits
 

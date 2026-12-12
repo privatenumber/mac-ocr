@@ -7,7 +7,7 @@ npm install mac-ocr
 ```
 
 ```ts
-import { ocr, streamOcr, textRegions, markdown, createSearchablePdf, supportedLanguages } from 'mac-ocr'
+import { ocr, streamOcr, textRegions, markdown, detectOrientation, createSearchablePdf, supportedLanguages } from 'mac-ocr'
 ```
 
 ## Input
@@ -37,6 +37,17 @@ for (const page of pages) {
 
 `textRegions()` returns a format that makes `ocr()` resolve to `TextRegionsPage[]`, even for one image. Each region has `text`, `confidence` and `bounds`. Set `includeWordBounds: true` for `words` with `text` and `bounds`. All bounds use `{ x, y, width, height }` normalized to 0 through 1 from the top left. `alternatives` accepts an integer from 0 through 9 and limits the number of additional readings per region (default 0). Each alternative has `text` and `confidence` and excludes the best candidate.
 
+## `detectOrientation(input, options?)`
+
+Pass image bytes (`Uint8Array` or `Buffer`). The result is the clockwise rotation in degrees needed to make the text upright after applying EXIF orientation. For example, a scan displayed 90° clockwise needs a `270` correction.
+
+```ts
+const correction = await detectOrientation(bytes, { languages: ['ja-JP', 'en-US'] })
+// 0 | 90 | 180 | 270 | null
+```
+
+`0` means upright. `null` means Vision recognized no text or the leading directions tied. Each recognized line gets one vote. Detection uses accurate recognition and accepts only `languages` and `signal`. It does not rotate the image or measure small amounts of skew.
+
 ## `streamOcr(inputs, options?)`
 
 Pass one document or a synchronous or asynchronous iterable of documents. Each item must be a complete input. A file stream that yields chunks of one PDF is not a document stream.
@@ -57,14 +68,16 @@ The iterator starts work on demand. It requests the next page only when you adva
 
 ```ts
 const bytes = await createSearchablePdf('scan.jpg')
-await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'output/book.pdf' })
+await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'output/book.pdf', overwrite: false })
 ```
 
 Pass one input or a non-empty array to merge in order. Merging stages byte inputs in temporary files and passes local paths directly. Without `output`, the promise resolves to a complete `Uint8Array`. With a literal output path or `file:` URL object it resolves to `void` after publication.
 
 Paths do not expand templates or infer directory output. The destination must differ from every source, including existing hard links and symlinks. Do not replace paths during processing.
 
-Missing parent directories are created. Output is finalized and closed in a unique sibling `.<destination-name>.<uuid>.tmp`, then atomically renamed over the destination. Before publication, failures preserve an existing destination. Normal errors clean up the temporary file; process termination can leave it behind. Completion does not guarantee durability across power failure. Debug sidecars, when enabled, are published separately from the PDF. A debug sidecar that aliases the input is rejected by native validation.
+File output replaces an existing file by default. Set `overwrite: false` with `output` to preserve it. If the destination exists at publication, even if another process created it during OCR, the promise rejects with a `MacOcrError` whose `kind` is `runtime` and `code` is `output_exists`.
+
+Missing parent directories are created. Output is finalized and closed in a unique sibling `.<destination-name>.<uuid>.tmp`, then atomically renamed to the destination. Before publication, failures preserve an existing destination. Normal errors clean up the temporary file; process termination can leave it behind. Completion does not guarantee durability across power failure. Debug sidecars follow the same overwrite policy but are published separately after the PDF. A sidecar collision leaves the new PDF in place. A debug sidecar that aliases the input is rejected by native validation.
 
 File output avoids retaining the complete encoded output PDF in an application-owned memory buffer. Local PDFs open through a file-backed Core Graphics document. An unchanged, fully searchable PDF is copied byte-for-byte, preserving its metadata; rewritten PDFs have the [same preservation limitations as the CLI](CLI.md#searchable-pdf), including loss of annotations, outlines, and metadata. Page plans/references, rendering, Vision, and framework caches still consume memory. This is not constant memory, bounded total RSS, or zero-copy operation. The bytes API and CLI stdout still buffer output; stdin and URL inputs are not streamed.
 
@@ -86,7 +99,7 @@ const fastLanguages = await supportedLanguages({ fast: true })
 | Option | Type | Effect |
 |---|---|---|
 | `fast` | `boolean` | Use the faster character-by-character recognizer instead of the default neural net — lower accuracy; see [Recognition levels](CLI.md#recognition-levels) |
-| `languages` | `string[]` | Recognition languages (BCP-47), e.g. `['en-US', 'ja-JP']`. Validated by the CLI against `supportedLanguages()` — unsupported codes reject with a `usage`-kind error |
+| `languages` | `string[]` | Recognition languages (BCP-47). Order matters: for a mostly Japanese form with some English, try `['ja-JP', 'en-US']`. Explicit languages can recover text that automatic detection misses. Codes outside `supportedLanguages()` cause a `usage` error. |
 | `confidence` | `number` | Drop observations below this confidence (`0`–`1`) |
 | `customWords` | `string[]` | Custom vocabulary to bias recognition toward |
 | `languageCorrection` | `boolean` | Language correction (default `true`) |
@@ -130,8 +143,10 @@ Object and tuple forms are validated by Node before OCR begins. Invalid values t
 ## Migrating from v1
 
 - Use `await ocr(input)` instead of `(await ocr(input)).text`. Multi-page PDFs are accepted.
-- Replace `ocr.pages(input)` with `streamOcr(input)`. For observations, pass `format: textRegions()` and read `regions` and `bounds` instead of `observations` and `boundingBox`.
-- Replace `maxCandidates: n` with `format: textRegions({ alternatives: n - 1 })`. The best reading lives on the region itself.
+- For structured results, use `await ocr(input, { format: textRegions() })`. This returns an array of `TextRegionsPage` objects even for one image. Use `TextRegionsPage` instead of `OcrResult` and `TextRegion` instead of `Observation`. Read `regions` and `bounds` instead of `observations` and `boundingBox`. Regions no longer expose `requestRevision`.
+- Replace `ocr.pages(input)` with `streamOcr(input)`. Call it again for each pass. Instead of `OcrPages`, use `AsyncIterable<StreamPage>` for text or `AsyncIterable<StreamPage & TextRegionsPage>` with `format: textRegions()`.
+- Replace `maxCandidates: n` with `format: textRegions({ alternatives: n - 1 })`. Read the best result from `region.text` and `region.confidence`. Unlike `candidates`, `region.alternatives` excludes the best result.
+- Use `Bytes` for byte-only parameters. `Input` now also accepts local paths and `file:` URLs.
 - Replace `createSearchablePdf({ inputPath, outputPath })` with `createSearchablePdf(inputPath, { output: outputPath })`.
 
 ## Errors
@@ -175,13 +190,20 @@ Queued `ocr()` calls stop waiting immediately when aborted. Aborting active reco
 
 ## Concurrency
 
-`ocr()` calls run one at a time. A large `Promise.all()` burst does not improve OCR throughput; prefer a serial loop or an application-level concurrency limit.
+Each module instance has independent limits:
 
-The waiting queue accepts up to 512 calls and a conservative 64 MiB memory budget. Additional calls reject with `MacOcrError` code `queue_capacity_exceeded`. One larger input is accepted when no other call is waiting.
+- `ocr()` and `detectOrientation()` share a queue and run up to four calls in parallel between them. Workers start on demand, accept more calls as they finish, and exit after 30 seconds of inactivity. Idle workers let Node exit.
+- `streamOcr()` uses a dedicated worker from the first document until the stream ends. Up to four streams can hold workers, even when paused. A fifth stream rejects instead of waiting. Finish, close, or abort a stream to free its worker. Paused streams leave `ocr()` available.
+- `createSearchablePdf()` runs up to two calls in parallel, each in its own process.
+- `supportedLanguages()` shares concurrent queries with the same `fast` setting. A later call starts a new query.
+
+The shared recognition queue and the separate `createSearchablePdf()` queue each accept up to 1,024 waiting calls and 64 MiB of waiting inputs in first-in, first-out order. Paths count by UTF-8 length. Each byte view counts its entire backing buffer. These limits exclude active calls and results.
+
+Calls that exceed either queue limit or the stream limit reject with `MacOcrError` code `queue_capacity_exceeded`. For large batches, limit the number of calls in flight and pass file paths when possible.
+
+On Apple Silicon, macOS may need to compile recognition models on first use. Starting several workers at once can repeat that work. If your first batch is slow, try awaiting `ocr()` for one small image with text representative of the batch before submitting the rest. Use the same languages and recognition settings. A blank image or a call with `fast: true` can leave the default recognizer cold.
 
 ## Runtime behavior
-
-`ocr()` shares a serial native service within a module instance. The idle service lets Node exit. Each `streamOcr()` iterator starts its own service so a paused consumer cannot block other calls. Each searchable PDF or language request runs a separate process.
 
 Recognition sends passwords through the service's stdin. Searchable PDF creation uses `MAC_OCR_PDF_PASSWORD`.
 
