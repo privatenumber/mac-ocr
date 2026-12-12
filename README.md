@@ -5,195 +5,182 @@
 <h1 align="center">mac-ocr</h1>
 
 <p align="center">
-	A macOS command-line tool that reads text from images and PDFs, and creates searchable PDFs.<br>
-	Runs entirely on your Mac with Apple's <a href="https://developer.apple.com/documentation/vision">Vision framework</a>; nothing is uploaded.
+	Copy text from screenshots, read receipts, and make scanned PDFs searchable.
 </p>
 
-> [!TIP]
-> Useful for AI agents too: instead of spending vision tokens reading documents, an agent can run `mac-ocr` locally for free. A [skill](#agent-skills) is bundled so agents know how to use it.
+> [!NOTE]
+> `mac-ocr` uses [Apple Vision](https://developer.apple.com/documentation/vision) on your Mac. Once installed, it can read local files offline. No uploads or API keys required.
 
-### Features
+## CLI usage
 
-- **Read text from an image:** `mac-ocr photo.png`
-- **Read text from many images:** `mac-ocr *.png`
-- **Stream text from a PDF, page by page:** `mac-ocr scan.pdf --format jsonl`
-- **Turn an image into a searchable PDF:** `mac-ocr searchable-pdf photo.png` → `photo.ocr.pdf`
-- **Add a selectable text layer to a scanned PDF:** `mac-ocr searchable-pdf scan.pdf` → `scan.ocr.pdf`
+The npm package requires Node.js 22+. The bundled binary runs on macOS 10.15+ without Xcode.
 
-## Install
+Choose one way to read a receipt:
 
 ```sh
-npm install -g mac-ocr
-```
-
-Or run it without installing:
-
-```sh
+# Try it once without installing globally
 npx mac-ocr receipt.jpg
+
+# Or install globally for regular use
+npm install -g mac-ocr
+mac-ocr receipt.jpg
 ```
 
-**Requirements:** macOS 10.15+. The npm package ships a prebuilt universal binary, so no Xcode or Swift toolchain is needed.
+The boxes highlight the text `mac-ocr` found. The terminal shows the plain text you get back.
 
-## Recognize text
+![A cafe receipt with each recognized phrase highlighted alongside the terminal output, from PAPER MOON CAFE to $7.75.](.github/receipt.svg)
 
-OCR is the default action — you don't need a subcommand:
+### Try it without a local file
+
+Run this to read a [sample image](Tests/fixtures/hello.png) straight from its URL. You should see `Hello World`.
 
 ```sh
-mac-ocr receipt.jpg                 # text → stdout
-mac-ocr page1.png page2.png         # multiple images
-mac-ocr scan.pdf                    # multi-page PDF
-cat screenshot.png | mac-ocr        # stdin
-mac-ocr https://example.com/a.png   # URL (simple GET)
+npx mac-ocr https://raw.githubusercontent.com/privatenumber/mac-ocr/v1.2.1/Tests/fixtures/hello.png
 ```
 
-Default output is plain text. Use `--format markdown` (`-f md`, macOS 26+, powered by Apple Vision's [`RecognizeDocumentsRequest`](https://developer.apple.com/documentation/vision/recognizedocumentsrequest)) to preserve headings, paragraphs, lists, and tables, or JSON when you need bounding boxes, confidence, or page metadata:
+### Copy an error message from a screenshot
 
 ```sh
-mac-ocr report.pdf --format markdown  # headings, paragraphs, lists, and tables (macOS 26+)
-mac-ocr receipt.jpg --format json
-mac-ocr document.pdf --format jsonl   # one JSON object per page, streamed
+mac-ocr screenshot.png | pbcopy
 ```
 
-PDF pages stream as they're recognized, so with a large document you see the first page's text right away.
+Paste the text into a search box or bug report.
 
-### Save text to files
+### Search a scanned document in Preview
 
 ```sh
-mac-ocr ~/Screenshots/*.png -o '[dir]/[name].txt'   # a .txt next to each image
-mac-ocr scan.pdf -o notes.md                        # recognized text to a chosen .txt/.md file
-mac-ocr receipts/*.pdf -o out/                      # one file per input in out/
-grep -rli "invoice" ~/Screenshots                    # then search with normal tools
+mac-ocr searchable-pdf lease.pdf
+open -a Preview lease.ocr.pdf
 ```
 
-`-o` takes a file, a directory (`out/`), or a filename template ([all placeholders](docs/CLI.md#writing-to-files)). Quote templates, since `[…]` is a glob pattern in zsh. Whatever the extension, the content is the plain recognized text.
+Press Command-F to find a clause, or select text to copy it. The original `lease.pdf` stays intact.
 
-## Create a searchable PDF
-
-`searchable-pdf` takes a PDF or an image and writes a PDF that looks identical to the source but whose text is selectable and searchable. By default it writes `[name].ocr.pdf` next to each input — one searchable PDF per input:
+If you photographed each page separately, combine the photos in page order:
 
 ```sh
-mac-ocr searchable-pdf scan.pdf            # writes scan.ocr.pdf
-mac-ocr searchable-pdf photo.jpg            # image → one-page photo.ocr.pdf
-mac-ocr searchable-pdf *.pdf                # writes <name>.ocr.pdf for each
-mac-ocr searchable-pdf --merge -o lease.pdf page1.jpg page2.jpg
+mac-ocr searchable-pdf --merge -o combined.pdf page1.jpg page2.jpg
 ```
 
-Use `-o` to control the destination — a directory, a `[name]` template, a fixed file, or `-` for stdout:
+### Read a bilingual invoice
+
+`mac-ocr` detects languages automatically. If it misses text on a scanned Japanese invoice with English product names, specify both languages:
 
 ```sh
-mac-ocr searchable-pdf scan.pdf -o out/              # out/scan.ocr.pdf
-mac-ocr searchable-pdf scan.pdf -o '[name]-ocr.pdf'  # scan-ocr.pdf
-mac-ocr searchable-pdf scan.pdf -o searchable.pdf    # fixed path
-mac-ocr searchable-pdf scan.pdf -o - > scan.ocr.pdf  # stdout
+mac-ocr invoice.pdf -l ja-JP -l en-US
 ```
 
-A fixed path or `-` (stdout) takes a single input in non-merge mode; for multiple per-input outputs use a directory or a `[name]` template.
+> [!TIP]
+> Put the main language first. Here, Vision prioritizes Japanese and also looks for English. Run `mac-ocr languages` to see what your Mac supports.
 
-Pass `--merge` to combine multiple file/URL inputs into one searchable PDF. Merged pages follow the exact argument order you pass; `mac-ocr` never sorts or reorders inputs.
+### Find a coffee receipt
 
-Image inputs are sized from embedded DPI metadata when available. Images without usable DPI metadata fall back to 72 DPI (1px = 1pt).
+Save one text file per photo, then search them all:
 
-### Partitioned OCR
+```sh
+mac-ocr receipts/*.jpg -o text/
+grep -il 'coffee' text/*.txt
+```
 
-Searchable PDFs use `--ocr-strategy auto` by default. Vision can miss small labels when it analyzes a full high-resolution page at once, even though the same text is readable in a tighter crop. Auto mode starts with full-page OCR, then runs a partitioned pass only for large pages with small or missing text: it recursively splits regions along their longer axis until text is large enough or the region is below the calibrated size floor.
+### Copy a table into Markdown
 
-In dogfooding on a high-resolution five-page scan, partitioned OCR recovered small form labels the full-page pass missed while keeping the generated PDF around 7 MB. Large partitioned runs may take longer because Vision processes regions serially. Use `--ocr-strategy standard` to opt out, or `--ocr-strategy partitioned` to force the partitioned pass for eligible pages. Auto mode skips partitioning when `--roi` is set; forced `partitioned` mode cannot be combined with `--roi`.
+By default, `mac-ocr` reads this table one column at a time. Use `--format markdown` to keep each product on the same row as its quantity and price.
 
-In non-merge mode, pages that already have selectable text are skipped — only scanned pages get OCR. A PDF that needs no OCR at all passes through unchanged. To OCR every page regardless, pass `--ocr-all-pages`. The finer points (what survives a rewrite, how "already has text" is decided) are in [docs/CLI.md](docs/CLI.md#searchable-pdf).
+> [!NOTE]
+> Markdown output requires macOS 26 or later.
 
-All file destinations, including ordinary and merged output, avoid retaining the complete encoded output PDF in an application-owned memory buffer. Output is finalized and closed in a sibling temporary file, then atomically replaces the destination. Missing parent directories are created. Normal errors remove the temporary file and leave an existing destination untouched before publication; process termination can leave `.<destination-name>.<uuid>.tmp` behind. Debug sidecars are published separately. Stdout and the Node bytes API still buffer the PDF. Page plans, rendering, Vision, and framework caches still consume memory; stdin and URL inputs are still buffered.
+Save the [sample image](Tests/quality/fixtures/table.png) as `table.png` to compare the two commands:
 
-In an interactive terminal you get a live `[page/total]` progress counter. Piped or redirected runs are silent on success, so scripts stay clean.
+<table>
+<tr>
+<th>Plain text (first 8 lines)</th>
+<th>Markdown (full output)</th>
+</tr>
+<tr>
+<td><code>mac-ocr table.png</code></td>
+<td><code>mac-ocr table.png --format markdown</code></td>
+</tr>
+<tr>
+<td valign="top">
 
-## Options
+```text
+Product
+Pencils
+Folders
+Markers
+Notebooks
+Erasers
+Units
+12
+```
 
-Both OCR and `searchable-pdf` accept the recognition options:
+</td>
+<td valign="top">
 
-| Flag | Effect |
-|------|--------|
-| `--fast` | Faster, lower-accuracy recognition ([details](docs/CLI.md#recognition-levels)) |
-| `--password <password>` | Password for an encrypted PDF (or set `MAC_OCR_PDF_PASSWORD`) |
-| `-l, --language <code>` | Recognition language (BCP-47, repeatable). e.g. `-l en-US -l ja-JP` |
-| `-c, --confidence <0–1>` | Drop observations below this confidence |
-| `-w, --custom-words <word>` | Add custom vocabulary (repeatable) |
-| `--custom-words-file <path>` | Custom vocabulary file, one word per line |
-| `--no-language-correction` | Disable language correction |
-| `--min-text-height <0–1>` | Ignore text shorter than this fraction of image height |
-| `--pdf-dpi <auto\|72–600>` | PDF rasterization DPI (default `auto`) |
-| `--roi <x,y,w,h>` | Region of interest: restrict recognition to a normalized region (top-left origin) |
+```text
+| Product | Units | Price | Amount |
+| --- | --- | --- | --- |
+| Pencils | 12 | 2.50 | 30.00 |
+| Folders | 8 | 4.25 | 34.00 |
+| Markers | 6 | 3.75 | 22.50 |
+| Notebooks | 15 | 6.20 | 93.00 |
+| Erasers | 20 | 1.40 | 28.00 |
+```
 
-### `mac-ocr <file>`
+</td>
+</tr>
+</table>
 
-| Flag | Effect |
-|------|--------|
-| `-f, --format <text\|markdown\|json\|jsonl>` | Output format (default `text`; `md` aliases `markdown`, macOS 26+) |
-| `-o, --output <path>` | Output path, directory, or template (`[name]`, `[ext]`, `[dir]`, `[page]`). Default: stdout. Any extension — e.g. `.txt` or `.md`. |
-| `--max-candidates <1–10>` | Alternative text candidates per observation |
-
-### `mac-ocr searchable-pdf <file>`
-
-| Flag | Effect |
-|------|--------|
-| `-o, --output <dest>` | Output path, `[name]` template, directory, or `-` for stdout. Default: `[name].ocr.pdf` next to each input. |
-| `--ocr-all-pages` | OCR every page, including pages that already have selectable text (skipped by default) |
-| `--ocr-strategy <auto\|standard\|partitioned>` | Searchable PDF OCR strategy. `auto` may run a partitioned second pass for large pages with small text; `standard` uses full-page OCR only. |
-| `--merge` | Combine inputs into one searchable PDF in argument order. Requires `-o <file.pdf>` or `-o -`. |
-| `--image-quality <0–1>` | Visible image layer quality for image inputs. OCR still uses the original full-resolution image; PDF inputs are not recompressed. |
-| `--image-page-dpi <36–2400>` | DPI to use for image input page sizing. OCR still uses the original full-resolution image; PDF inputs are unaffected. |
-| `--image-downsample-dpi <36–2400>` | Maximum DPI for the visible image layer of image inputs. OCR and page size are unaffected; PDF inputs are not downsampled. |
-
-List the recognition languages available on your macOS version with `mac-ocr languages` (add `--fast` for the fast recognizer's set).
-
-See [docs/CLI.md](docs/CLI.md) for the full reference — every command and flag, plus the JSON output schema.
+See the [CLI reference](docs/CLI.md) for languages, page-by-page JSON, and output options.
 
 ## Node.js API
 
-Pass a local path, a `file:` URL object, or image/PDF bytes. `ocr()` returns the whole document as a string. For large collections, `streamOcr()` accepts an iterable or async iterable and yields one page at a time.
+Install with `npm install mac-ocr`, then pass a path or image bytes:
+
+```js
+import { ocr } from 'mac-ocr'
+
+console.log(await ocr('receipt.jpg'))
+```
+
+### Find the pages that mention a cancellation policy
+
+Check each page as it's recognized, without waiting for the entire contract:
+
+```js
+import { streamOcr } from 'mac-ocr'
+
+for await (const page of streamOcr('contract.pdf')) {
+  if (page.text.toLowerCase().includes('cancellation')) {
+    console.log(`Page ${page.page}`)
+  }
+}
+```
+
+### Save a searchable copy
+
+```js
+import { createSearchablePdf } from 'mac-ocr'
+
+await createSearchablePdf('scan.jpg', { output: 'searchable.pdf' })
+```
+
+See the [Node.js reference](docs/NODE.md) for word positions, batch processing, and cancellation. [Migrating from v1?](docs/NODE.md#migrating-from-v1)
+
+## Agent skills
+
+The [bundled skill](skills/mac-ocr/SKILL.md) teaches your agent when to use `mac-ocr`, how to extract text page by page, and how to make searchable copies without overwriting files. Choose which agents to install it for in the current project:
 
 ```sh
-npm install mac-ocr
+mac-ocr skills -i
 ```
 
-```ts
-import {
-    ocr, streamOcr, markdown, textRegions, createSearchablePdf
-} from 'mac-ocr'
+Try asking: "Find the warranty period in these scanned manuals. Quote the relevant lines and give me the filename and page number."
 
-const text = await ocr('receipt.jpg')
-const article = await ocr('article.pdf', { format: markdown() })
+If your agent already connects to other services, it can use the recognized text in those workflows too. For example:
 
-const format = textRegions({
-    includeWordBounds: true,
-    alternatives: 2
-})
-const [page] = await ocr('receipt.jpg', { format })
-for (const region of page.regions) {
-    console.log(region.text, region.confidence, region.bounds)
-}
+- **Email to spreadsheet:** "Read the receipts attached to this email and add the date, vendor, and total to my expenses sheet."
+- **Scan to calendar:** "Find the renewal deadline in this scanned lease and draft a reminder for two weeks before it's due."
 
-for await (const { inputIndex, page, text } of streamOcr(['cover.png', 'book.pdf'])) {
-    console.log(inputIndex, page, text)
-}
+`mac-ocr` handles recognition locally. Your agent handles service access and decides what data to send according to its settings.
 
-await createSearchablePdf(['cover.png', 'book.pdf'], { output: 'combined.pdf' })
-```
-
-`markdown()` uses layout recognition on macOS 26 or later. `createSearchablePdf()` writes to a literal path or returns PDF bytes if you omit `output`.
-
-Options mirror the CLI flags (like `{ fast: true }` above), plus an `AbortSignal` for cancellation. Failures throw a `MacOcrError` with a `kind` you can branch on. See [docs/NODE.md](docs/NODE.md) for every option, the result types, and error handling.
-
-## How it works
-
-`mac-ocr` is a native Swift binary built on Apple's Vision framework (`VNRecognizeTextRequest`). Recognition happens entirely on-device — nothing is uploaded. The searchable-PDF layer is invisible text drawn with Core Graphics + Core Text, placed word by word where Vision found each word.
-
-## Agent Skills
-
-The CLI bundles an [agent skill](https://agentskills.io) covering both the CLI and Node API.
-
-```sh
-mac-ocr skills                   # Read the skill
-mac-ocr skills --install claude  # Install for Claude in this project
-mac-ocr skills -i               # Choose agents interactively
-```
-
-See [installation options](docs/CLI.md#skills) for global installs, custom directories, and removal. For automatic discovery from project dependencies, set up [`skills-npm`](https://github.com/antfu/skills-npm).
+See [installation options](docs/CLI.md#skills) for global installs and removal.

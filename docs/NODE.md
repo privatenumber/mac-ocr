@@ -1,6 +1,17 @@
 # Node.js API
 
-`mac-ocr` ships a typed, promise-based API backed by the bundled native binary (no native addon). macOS only; ESM only (Node ≥ 22).
+`mac-ocr` ships a typed ESM API for Node.js 22+ on macOS. It runs the bundled native binary without a native addon. [Migrating from v1?](#migrating-from-v1)
+
+| Task | API | Result |
+| --- | --- | --- |
+| Read a document | `ocr(input)` | Plain text |
+| Preserve headings and tables | `ocr(input, { format: markdown() })` | Markdown on macOS 26+ |
+| Locate recognized text | `ocr(input, { format: textRegions() })` | Pages with regions and confidence scores |
+| Process a batch incrementally | `streamOcr(inputs)` | Async iterable of pages |
+| Make a searchable copy | `createSearchablePdf(input, { output })` | File at `output` |
+| Get PDF bytes | `createSearchablePdf(input)` | `Uint8Array` |
+
+## Install and import
 
 ```sh
 npm install mac-ocr

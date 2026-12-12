@@ -1,138 +1,83 @@
-# Contributing
+# Contributing to mac-ocr
 
-Project posture, development setup, and conventions for working on `mac-ocr`.
+## Run it locally
 
-## Posture
+Install full Xcode with Swift 6 and Swift Testing. Command Line Tools alone aren't enough for the tests. CI uses Xcode 26.4.1. For the Node.js API and package scripts, use the Node.js version in [.nvmrc](.nvmrc) and the pnpm version in [package.json](package.json).
 
-This project follows [semantic versioning](https://semver.org/) via [semantic-release](https://github.com/semantic-release/semantic-release); commit message types drive the version bump automatically.
-
-- **Semver is the deprecation strategy.** Breaking changes (flag removals, output schema changes) require a `BREAKING CHANGE:` footer and trigger a major bump. Additive changes (new flags) are non-breaking minors.
-- **Correctness over speed.** Read the docs, trace behavior end-to-end, verify against a real input — then decide.
-- **Developer experience is the product.** If a command feels clunky, redesign it.
-
-## What lives where
-
-Two deliverables ship from this repo:
-
-1. **The CLI** — a Swift binary (`Sources/`) built on Apple's Vision framework.
-2. **The Node.js API** (`src/`) — a typed wrapper that spawns the bundled binary; published to npm as the same package (`dist/` via pkgroll).
-
-User-facing docs: [README.md](README.md), [docs/CLI.md](docs/CLI.md), [docs/NODE.md](docs/NODE.md), and the agent skill in [skills/mac-ocr/SKILL.md](skills/mac-ocr/SKILL.md). All four must be updated for user-facing changes.
-
-## Requirements
-
-- macOS 10.15+ (deployment target; development uses a current Xcode)
-- A recent full Xcode (not just Command Line Tools — `swift test` uses the Swift Testing framework) with a Swift 6 toolchain (`Package.swift` is tools 6.0, Swift 6 language mode with strict concurrency)
-- Node.js (see `.nvmrc`) + pnpm — for the Node API, its tests, linting, and the build/publish pipeline
-
-## Development
-
-### Build and run
+From the repository root:
 
 ```sh
-swift build
-swift run mac-ocr receipt.jpg
-swift run mac-ocr scan.pdf --format jsonl
-swift run mac-ocr searchable-pdf scan.pdf -o out.pdf
-swift run mac-ocr --help
+pnpm install --frozen-lockfile
+swift run mac-ocr Tests/fixtures/hello.png
 ```
 
-### Test
-
-OCR-quality changes and refactors that should preserve behavior must compare `pnpm quality` before and after. See the [OCR quality harness](Tests/quality/README.md) for the workflow.
+`swift run` builds the CLI and prints the text in the image. To try a change to PDF output:
 
 ```sh
-swift test --no-parallel # Swift suites (spawn .build/debug/mac-ocr)
-pnpm install
-pnpm test:node           # Node API suites (manten) — builds and copies the debug binary to bin/mac-ocr first
+swift run mac-ocr searchable-pdf Tests/fixtures/scanned-200dpi.pdf -o .build/scan.pdf
+open .build/scan.pdf
+```
+
+## Design principles
+
+- **Keep recognition local.** A local document should work offline, without an account or API key.
+- **Make the common case short.** A filename is enough to get plain text. Keep diagnostics off stdout so the same command works in a pipeline.
+- **Use major versions for breaking changes.** If a simpler interface requires removing a flag or changing an output schema, document the migration and mark the commit as breaking.
+- **Check what users get.** Compare recognized text on real inputs. For searchable PDFs, also check what you can find, select, and copy. A page that looks right can still have a misplaced text layer.
+- **Measure speed and quality together.** Compare the same inputs and settings on the same Mac. Separate first use from warm runs, and check memory on long documents. See the [engineering notes](notes/mac-ocr/README.md) for experiments and trade-offs.
+- **Keep older Macs in scope.** Gate features that require newer frameworks. The [deployment targets](notes/mac-ocr/macos-compatibility.md) are macOS 10.15 on Intel and 11 on Apple Silicon.
+
+## Where to make a change
+
+- [MacOcrCore](Sources/MacOcrCore/) owns input decoding, recognition, geometry, and PDF composition. Keep argument parsing out of the core. Use [BatchRunner](Sources/MacOcrCore/Runtime/BatchRunner.swift) to load OCR pages on demand and continue after individual failures. Keep Vision calls synchronous inside `VisionRuntime` so a second request can't enter while the first is suspended.
+- [MacOcrCLI](Sources/MacOcrCLI/) owns commands, shared flags, output paths, and errors. [The executable](Sources/mac-ocr/main.swift) also starts the internal service used by Node.js.
+- [The Node.js API](src/) calls the same binary. Check the [concurrency limits](docs/NODE.md#concurrency) when changing worker lifetime, cancellation, or queueing.
+- Put runnable examples in the [README](README.md) and detailed behavior in the [CLI](docs/CLI.md) or [Node.js](docs/NODE.md) reference. Update the [bundled skill](skills/mac-ocr/SKILL.md) when an agent needs a different command or decision. Swift embeds it at build time.
+
+## Verify a change
+
+For recognition changes and refactors that should preserve output, run `pnpm quality` **before and after** the change. Follow the [quality harness guide](Tests/quality/README.md) to compare results.
+
+Run these checks in order:
+
+```sh
+swift test --no-parallel
 pnpm typecheck
-pnpm lint                # lintroll (TS) + swift format lint
+pnpm lint
+pnpm test:node
 ```
 
-**Why `--no-parallel`?** Swift Testing runs suites in parallel by default. Integration suites spawn the `mac-ocr` subprocess while engine suites call Vision in-process; Vision pins the Apple Neural Engine (a shared resource), so concurrent suites cause ANE contention and sandbox resource kills. Serialization is enforced two ways:
+Swift tests call Vision both in process and through the CLI. Run them serially to avoid contention. To focus on a suite, use `swift test --no-parallel --filter SkillsTests`.
 
-1. **`@Suite(.serialized)`** on every top-level suite.
-2. **`VisionGate`** (`Tests/mac-ocrTests/VisionGate.swift`) — a process-wide semaphore that `TestSupport.run()` acquires before spawning the binary, serializing Vision access across suite boundaries.
+Run `pnpm test:node`, `pnpm quality`, and `pnpm build` **one at a time** in each checkout. All three replace `bin/mac-ocr`. A concurrent build can invalidate a running test's executable. Run `pnpm build` last if you need the release binary.
 
-Run one suite: `swift test --no-parallel --filter SearchablePDFTests`
-
-**Schema snapshots:** the JSON/JSONL output schema and the fd-3 error envelope are pinned by golden files (`Tests/mac-ocrTests/Snapshots/`). A deliberate schema change regenerates them with `MAC_OCR_UPDATE_SNAPSHOTS=1 swift test --no-parallel --filter SchemaSnapshotTests` — the golden diff in review *is* the schema change. Remember the `BREAKING CHANGE:` footer.
-
-**Node API tests.** Main-thread `ocr()` uses `src/service/` and is covered by `Tests/specs/service/`. One-shot argument handling, environment forwarding, stream parsing, and exit classification are covered by scripted binaries in `Tests/specs/wrapper.ts`. `importWrapper` (`Tests/utils.ts`) copies `src/` into a temp fixture with a shim at `bin/mac-ocr`, so no Vision is involved.
-
-### Release build (universal binary)
+For an intentional JSON, JSONL, or machine-readable error schema change, regenerate the [snapshots](Tests/mac-ocrTests/Snapshots/) and review the diff:
 
 ```sh
-pnpm build
+MAC_OCR_UPDATE_SNAPSHOTS=1 swift test --no-parallel --filter SchemaSnapshotTests
 ```
 
-Runs `scripts/write-version.mjs` (injects the package version into `Sources/MacOcrCore/Version.swift`), builds a universal (arm64 + x86_64) release binary into `bin/mac-ocr`, and bundles the Node API into `dist/` with pkgroll. Also runs via the `prepack` hook before `npm publish`, alongside `clean-pkg-json`.
+## Check the package
 
-The Swift build is tuned for binary size (the package ships this binary over npm): `-Xswiftc -Osize` (runtime is Vision/ANE-bound, so Swift glue speed is irrelevant), `-Xlinker -dead_strip`, and a final `strip -rSTx` (removes the nlist symbol table — ~1.1 MB per slice — but not the `__swift5_*` reflection metadata ArgumentParser relies on). Together: ~4.1 MB → ~1.8 MB universal.
+Use **Xcode 26.4.1** for packaging. Xcode 27.2 raises the minimum macOS version to 12 on both architectures, so the deployment check fails. If you have multiple Xcode versions, set `DEVELOPER_DIR` to the `Contents/Developer` directory inside Xcode 26.4.1.
 
-## Project structure
+`pnpm build` produces a universal Swift executable and bundles the Node.js API into `dist/`. To test what npm users install, run the [compatibility workflow](.github/workflows/compatibility.yml) steps locally:
 
-```
-Sources/MacOcrCore/        # pure core target; no ArgumentParser dependency
-├── Engines/               # recognizeText + OCREngine (serialized Vision entry)
-├── SearchablePDF/         # vector-preserving writer + per-word invisible text layer
-├── Geometry/              # BoundingBox + TL↔BL coordinate conversions
-├── Input/                 # image/PDF/stdin/URL loading, rasterization, auto-DPI
-├── Output/                # result envelope, formats, output strategy + routing
-└── Runtime/               # VisionSession/VisionRuntime/BatchRunner, errors
-
-Sources/MacOcrCLI/         # ArgumentParser target; owns the command-line surface
-├── RootCommand.swift      # OCR is the default subcommand; fd-3 error envelopes
-├── Commands/              # OCRCommand, SearchablePDFCommand, LanguagesCommand
-└── Options/               # OcrCommandOptions, RecognitionOptions (shared flags), validation
-
-Sources/mac-ocr/main.swift # thin executable; delegates to MacOcr.run(arguments:)
-
-src/                       # Node.js API (published as dist/ via pkgroll)
-Tests/mac-ocrTests/        # Swift Testing suites (TestSupport / VisionGate / Snapshots)
-Tests/specs/ + Tests/index.ts  # Node API suites (manten)
-Tests/fixtures/            # see Tests/fixtures/README.md for provenance
-Tests/quality/             # OCR accuracy corpus + harness
-docs/                      # CLI.md + NODE.md references (shipped to npm)
-skills/                    # agent skill (shipped to npm via skills-npm)
+```sh
+npm pack --foreground-scripts
+bash scripts/smoke-package.sh mac-ocr-*.tgz
 ```
 
-### Architecture
+Start with no other `mac-ocr-*.tgz` files in the current directory. Packing runs the release build and checks both architectures and their deployment targets.
 
-- **Pure core.** `MacOcrCore` operates on `VisionSession`/`CGImage` plus typed options; no flag parsing. Commands call core; core never calls commands.
-- **Serialized Vision.** All recognition routes through the `VisionRuntime` actor (`OCREngine.run`). Its closure is deliberately synchronous — see the warning on `VisionRuntime` before changing this.
-- **One runner.** `BatchRunner` owns source opening, PDF page iteration, serial execution, and fail-soft error aggregation (`ErrorSink`); the per-page operation and the output shape (`OutputStrategy`) are injected. `searchable-pdf` calls `SearchablePDF.write(...)` / `writeMerged(...)` for file output and `render(...)` / `renderMerged(...)` for buffered stdout output. The core shares page rendering and PDF finalization across memory and callback-backed file consumers; the CLI owns sibling temporary files and atomic rename publication.
-- **Three commands.** `RootCommand` registers `OCRCommand` (default — `mac-ocr photo.png` just works), `SearchablePDFCommand`, and `LanguagesCommand`. Shared recognition flags live in the `RecognitionOptions` option group so the commands cannot drift.
-- **Node API.** `src/ocr.ts` routes main-thread `ocr()` through `src/service/`; worker-thread calls and the other APIs use the one-shot process path. One-shot calls use JSONL output and fd-3 error envelopes. The service owns its framed protocol, FIFO staging queue, cancellation watchdog, and cleanup. Passwords never enter `argv`: service calls use framed requests, while one-shot calls use `MAC_OCR_PDF_PASSWORD`. The executable's `--service` switch is internal: `main.swift` handles it before ArgumentParser, so it stays out of public help and shell completions.
+## Commit messages
 
-## CI/CD
+[semantic-release](https://github.com/semantic-release/semantic-release) uses the Angular preset. Use `feat:` for a minor release, `fix:` or `perf:` for a patch. Changes such as `docs:`, `test:`, and `refactor:` don't trigger a release on their own.
 
-Workflows live in [.github/workflows/](.github/workflows/) — `test.yml` (build, Swift tests, typecheck, lint, Node tests) and `release.yml` (universal build + semantic-release publish). Note: this development repo is private and runs no CI; the workflows are kept current for the public release repo.
+For a breaking change, include a `BREAKING CHANGE:` footer with migration instructions. The `!` shorthand alone doesn't trigger a major release.
 
-## Commits
-
-[semantic-release](https://github.com/semantic-release/semantic-release) with the Angular preset:
-
-| Prefix | Release |
-|--------|---------|
-| `feat:` | minor |
-| `fix:` / `perf:` | patch |
-| `docs:`, `chore:`, `refactor:`, `test:`, `build:`, `ci:` | no release |
-
-Breaking changes use a `BREAKING CHANGE:` footer (the `feat!:` syntax does **not** trigger a major under the default Angular preset):
-
-```
+```text
 feat(ocr): restructure result schema
 
-BREAKING CHANGE: the flat `file` field is replaced by a tagged `source` union.
+BREAKING CHANGE: read the input path from source.path instead of file.
 ```
-
-## Pre-commit checklist
-
-1. `swift build` clean
-2. `swift test --no-parallel` passes
-3. `pnpm test:node` passes
-4. `pnpm typecheck` and `pnpm lint` clean
-5. `git diff` reviewed
-6. Commit message follows the Angular convention
-7. `README.md` + `docs/` + `skills/mac-ocr/SKILL.md` updated for user-facing changes

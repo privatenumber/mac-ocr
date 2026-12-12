@@ -8,7 +8,13 @@ mac-ocr ocr <inputs...> [ocr options]      # explicit form (optional)
 mac-ocr searchable-pdf <inputs...> [-o <dest>] [ocr options]
 ```
 
-Inputs are image or PDF paths, `-` for stdin, or `http(s)://` URLs (simple GET — for auth/POST/cookies, fetch upstream and pipe the bytes in; downloads retain at most 100 MiB of response-body data and cancel when a received chunk crosses that cap. URLSession and the network stack can buffer additional bytes. Requests have a 30 s request / 120 s total timeout). Images can be any format macOS decodes — PNG, JPEG, TIFF, HEIC, GIF, BMP, … Multiple inputs are processed in order. PDFs are detected by content (`%PDF-` magic bytes), not extension, and EXIF orientation is honored — reported `width`/`height` and bounding boxes are in display orientation.
+## Inputs
+
+Pass image or PDF paths, `-` for stdin, or HTTP(S) URLs. The CLI processes inputs in argument order. Recognition runs locally using Apple's Vision framework.
+
+- **Images:** macOS decodes formats such as PNG, JPEG, TIFF, HEIC, GIF, and BMP. The CLI honors EXIF orientation, so `width`, `height`, and bounding boxes describe the displayed image.
+- **PDFs:** the CLI checks for `%PDF-` in the file contents rather than relying on the extension.
+- **URLs:** the CLI sends a GET request with a 30-second request timeout and a 120-second total timeout. It cancels downloads that exceed 100 MiB of response data. URLSession and the network stack can buffer additional bytes. For authentication, cookies, or POST requests, fetch the file yourself and pipe the bytes to stdin.
 
 ## OCR (default action)
 
@@ -161,7 +167,7 @@ const ph = obs.boundingBox.height * result.height
 
 ## searchable-pdf
 
-Writes a PDF that looks identical to the source but carries an invisible, selectable OCR text layer. By default, each input writes its own searchable PDF; pass `--merge` to combine inputs into one PDF.
+Adds an invisible text layer at the locations where Vision recognized words. By default, each input produces a separate searchable PDF. Pass `--merge` to combine inputs into one PDF.
 
 ```sh
 mac-ocr searchable-pdf scan.pdf                      # writes scan.ocr.pdf
@@ -172,11 +178,14 @@ mac-ocr searchable-pdf scan.pdf -o -                  # PDF to stdout
 mac-ocr searchable-pdf --merge -o lease.pdf page1.jpg page2.jpg
 ```
 
-By default, one input produces one output PDF. With `--merge`, all inputs are combined into one PDF in the exact argument order provided; `mac-ocr` does not sort or reorder pages. Merged mode expects file/URL inputs and does not support stdin input.
+### Input handling
 
-- **PDF inputs**: in non-merge mode, each original page is preserved verbatim (vector content is not re-rasterized); only the text layer is added, and pages that already have selectable text are left untouched. The page is rasterized internally to run OCR. Merged output always rewrites pages into a new PDF, so annotations, outlines, and document metadata are not preserved in merged PDFs.
+- **PDF inputs**: the CLI renders pages for recognition but keeps vector content in the output. See [which pages get OCR](#which-pages-get-ocr) for what survives a rewrite.
 - **Image inputs**: one page, sized from embedded DPI metadata when available. Images without usable DPI metadata fall back to 72 DPI (1px = 1pt).
 - **stdin** (`-`) requires an explicit `-o` (no filename to derive a name from).
+- **`--merge`** accepts files and URLs in argument order. It does not accept stdin.
+
+### Image size and quality
 
 For image inputs, `--image-quality <0–1>` re-encodes the visible image layer at that quality before placing the invisible text layer. OCR still runs against the original full-resolution decoded image, so this does not lower recognition quality. PDF inputs are not recompressed.
 
@@ -184,11 +193,13 @@ Use `--image-page-dpi <36–2400>` to override image input page sizing when scan
 
 Use `--image-downsample-dpi <36–2400>` to cap the visible image layer resolution for image inputs after page size is known. This can reduce output size while keeping OCR on the original pixels and preserving page size. PDF inputs are not downsampled.
 
-For advanced searchable-PDF diagnostics, set `MAC_OCR_DEBUG=1`. Debug mode draws visible OCR boxes into the generated PDF and writes a JSONL sidecar next to each output PDF (`lease.pdf` → `lease.jsonl`). Each JSONL line describes one output page in page order, including source/output metadata, OCR image and PDF geometry, recognition passes, accepted and rejected observations, origin metadata, rejection reasons, word boxes, and confidence values. The overlay uses red for accepted line boxes, blue for word boxes, and orange for rejected observations. Debug mode requires file output and is rejected with `-o -`. This diagnostic schema is not a public compatibility contract; consumers should check `schemaVersion` and expect it to change.
+### Recognition strategy
 
 Searchable PDFs use `--ocr-strategy auto` by default. Auto mode runs full-page OCR first; for large pages with small detected text, it may run an additional recursive partitioned OCR pass, map partition detections back into page coordinates, and deduplicate likely overlaps. Partitioning cuts each region along its longer axis with overlap, then keeps splitting only while the region is still above the calibrated Vision size floor and text remains small or absent. Very large partitioned runs show an interactive warning after the full-page pass because Vision processes regions serially. Use `--ocr-strategy standard` to force full-page OCR only, or `--ocr-strategy partitioned` to force the partitioned pass for eligible pages. Partitioned OCR can recover small labels that Vision misses on a full page, but may add duplicate or partial text. Auto mode skips partitioning when `--roi` is set; forced `partitioned` mode cannot be combined with `--roi`.
 
-In non-merge mode, when **no** page needs OCR — a fully born-digital PDF — the input is copied through **byte-for-byte**: annotations (links, form fields), outlines, and metadata are all preserved, and the output is identical to the input. When at least one page needs OCR, or when `--merge` is used, the document is rewritten: page content (vector text, images) is preserved, but annotations, outlines, and document metadata are **not** carried over. Keep born-digital PDFs with fillable forms or heavy linking out of `searchable-pdf` unless you need the rewrite.
+### Which pages get OCR
+
+By default, the CLI skips pages where it detects existing text. If no page needs OCR and you omit `--merge`, the CLI copies the PDF byte for byte. If any page needs OCR or you use `--merge`, the CLI rewrites the document. It preserves page content but drops annotations (including links and form fields), outlines, and document metadata.
 
 The "already has text" check is page-level: a scanned page carrying one small digital element (a Bates stamp, fax header, or page number) counts as born-digital and is skipped, leaving its scanned body unsearchable. Two caveats:
 
@@ -215,6 +226,12 @@ File output replaces existing files by default, including the source if you spec
 The command creates missing parent directories and writes to a unique sibling `.<destination-name>.<uuid>.tmp`. Only after PDF finalization and resource closure does it atomically rename that file to the destination. Before rename, failures leave an existing destination untouched. Normal thrown errors remove temporary output; process termination can leave the temporary file behind. Completion does not promise survival across power failure. The debug JSONL sidecar follows the same overwrite policy but is published separately after the PDF. A sidecar collision leaves the new PDF in place.
 
 Also accepts `--ocr-all-pages` (above), `--ocr-strategy <auto|standard|partitioned>`, `--merge`, `--image-quality <0–1>`, `--image-page-dpi <36–2400>`, `--image-downsample-dpi <36–2400>`, and the recognition options shared with OCR: `--fast`, `--password`, `-l/--language`, `-c/--confidence`, `-w/--custom-words`, `--custom-words-file`, `--no-language-correction`, `--min-text-height`, `--pdf-dpi`, `--roi`.
+
+### Inspect recognition results
+
+Set `MAC_OCR_DEBUG=1` to draw boxes on the output PDF: red for accepted lines, blue for words, and orange for rejected observations. Use a file destination, not `-o -`.
+
+The CLI also writes a JSONL file alongside each PDF (`lease.pdf` → `lease.jsonl`). Each line describes one output page in order, including source and output metadata, image and PDF geometry, recognition passes, accepted and rejected observations, their origins, rejection reasons, word boxes, and confidence values. Check `schemaVersion` before parsing this diagnostic format. It can change between releases.
 
 ### Progress and status
 
@@ -255,7 +272,7 @@ Without a target, `--install` and `--uninstall` check `AI_AGENT` first, then age
 
 Installation copies the skill once per destination. Reinstalling skips identical copies and replaces the entire `mac-ocr` directory when its contents differ, including local edits. Both actions require an existing directory to identify itself as `mac-ocr` in `SKILL.md`. Installation refuses a symlink at the destination. Uninstall removes the link itself. Status messages go to stderr.
 
-Concurrent `mac-ocr` installs and uninstalls targeting the same skills directory run one at a time. Other skills directories can update independently.
+Concurrent `mac-ocr` installs and uninstalls targeting the same skills directory run one at a time. Other skills directories can update independently. For automatic discovery from project dependencies, see [`skills-npm`](https://github.com/antfu/skills-npm).
 
 ## Exit codes
 
