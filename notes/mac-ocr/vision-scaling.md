@@ -189,3 +189,24 @@ With another fresh filename, `"$copy" Tests/fixtures/hello.png --fast` took 0.17
 [WhisperKit v1.1.1](https://github.com/argmaxinc/argmax-oss-swift/blob/v1.1.1/Sources/WhisperKit/Core/WhisperKit.swift#L90-L98) makes prewarming optional. A [WhisperKit report](https://github.com/argmaxinc/argmax-oss-swift/issues/304) distinguishes repeated slow Xcode launches from fast TestFlight relaunches. Neither gives a rate for Vision CLI users. The 100 launches cover 14 seconds on one machine. Estimating user frequency requires observations across independent installs, machines and OS updates, with compiler traces to distinguish misses from slow documents.
 
 Keep [batch staging optional](../../docs/NODE.md#concurrency). A persistent "warmed" flag could outlive the OS cache, and warming at install time would run recognition even for callers who only use the fast recognizer. Revisit automatic staging if representative traces show frequent duplicate compilation and the scheduler can still make progress when the first input stalls.
+
+### What a warm-up image covers
+
+Use representative text. A successful request can leave part of the pipeline cold. On 2026-12-13, each command below ran in a new process on the same Mac. Compare the intervals with the compiler log above.
+
+```sh
+copy="$(mktemp -d)/blank$(uuidgen | cut -c1-6)"
+cp bin/mac-ocr "$copy"
+/usr/bin/time -p "$copy" languages
+for image in empty hello hello; do
+  /usr/bin/time -p "$copy" "Tests/fixtures/$image.png"
+done
+```
+
+Listing languages took 0.45 s without compilation. The blank image returned no text in 24.56 s with two network compilations. The first `Hello World` took another 27.34 s with one compilation. The repeat took 0.14 s with none. Two subsequent runs of `"$copy" Tests/quality/fixtures/japanese-tax-form.jpg -l ja-JP` took 1.56 s each with no further compilation.
+
+Language choice mattered even with identical pixels. With another fresh filename, run `"$copy" Tests/fixtures/hello.png -l "$lang"` for `ja-JP`, `ja-JP`, `en-US`, `en-US` in order. All four returned `Hello World`. They took 24.02, 0.22, 25.34 and 0.15 s, with two, zero, one and zero compilations respectively. Recognizing English text with Japanese settings did not warm the English request.
+
+[OhMyShot's two-pass measurements](https://github.com/MMFoundation/OhMyShot/blob/99999bd29e3dabd041322fd280d048438fb69d38/Docs/perf.md?plain=1#L2798-L2826) and [Lawson Digital Innovation's Swift Vision measurements](https://techblog.ldi.co.jp/entry/2026/12/08/145027) distinguish detection and orientation from Latin recognition. That would explain the split, but our compiler logs redact network names. The blank run already created entries under `~/Library/Caches/<executable>/com.apple.e5rt.e5bundlecache/26A434/`. Directory existence therefore cannot establish readiness. We found no public readiness query in the macOS 27.2 SDK's Vision headers or Swift interfaces.
+
+Distinguish slow success from recognition failure. [Snapzy's three-day log](https://github.com/duongductrong/Snapzy/issues/842) includes three subsecond successes, a failed request and a 97.7 s success on one M1 Mac. On macOS 27.0, [macshot](https://github.com/sw33tLie/macshot/issues/439) reported empty results even on fast repeats and [Easydict](https://github.com/tisfeng/Easydict/issues/1376) correlated missing text with E5RT errors. Check expected text as well as elapsed time. These reports do not establish a recompilation rate for successful CLI calls.
