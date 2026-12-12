@@ -74,6 +74,20 @@ done`);
 		expect(await remaining).toStrictEqual(['ok', 'ok', 'ok', 'ok']);
 	});
 
+	test('a failed stream launch leaves queued recognition calls intact', async () => {
+		await using wrapper = await importWrapper(`#!/bin/sh
+while read -r line; do
+	echo '{"result":{"page":1,"pageCount":1,"text":"ok"}}'
+done`);
+		await Promise.all(Array.from({ length: 4 }, () => wrapper.api.ocr('warm.png')));
+		fs.renameSync(wrapper.binaryPath, `${wrapper.binaryPath}.saved`);
+		const calls = Array.from({ length: 5 }, () => wrapper.api.ocr('small.png'));
+		await Promise.all([
+			expect(wrapper.api.streamOcr('stream.png').next()).rejects.toMatchObject({ kind: 'spawn' }),
+			expect(Promise.all(calls)).resolves.toStrictEqual(['ok', 'ok', 'ok', 'ok', 'ok']),
+		]);
+	});
+
 	test('a crashed worker is replaced while three siblings remain busy', async () => {
 		await using wrapper = await importWrapper(`#!/bin/sh
 while read -r line; do
