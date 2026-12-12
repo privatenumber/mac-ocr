@@ -86,7 +86,7 @@ const fastLanguages = await supportedLanguages({ fast: true })
 | Option | Type | Effect |
 |---|---|---|
 | `fast` | `boolean` | Use the faster character-by-character recognizer instead of the default neural net — lower accuracy; see [Recognition levels](CLI.md#recognition-levels) |
-| `languages` | `string[]` | Recognition languages (BCP-47), e.g. `['en-US', 'ja-JP']`. Validated by the CLI against `supportedLanguages()` — unsupported codes reject with a `usage`-kind error |
+| `languages` | `string[]` | Recognition languages (BCP-47). Order matters: for a mostly Japanese form with some English, try `['ja-JP', 'en-US']`. Explicit languages can recover text that automatic detection misses. Codes outside `supportedLanguages()` cause a `usage` error. |
 | `confidence` | `number` | Drop observations below this confidence (`0`–`1`) |
 | `customWords` | `string[]` | Custom vocabulary to bias recognition toward |
 | `languageCorrection` | `boolean` | Language correction (default `true`) |
@@ -130,8 +130,10 @@ Object and tuple forms are validated by Node before OCR begins. Invalid values t
 ## Migrating from v1
 
 - Use `await ocr(input)` instead of `(await ocr(input)).text`. Multi-page PDFs are accepted.
-- Replace `ocr.pages(input)` with `streamOcr(input)`. For observations, pass `format: textRegions()` and read `regions` and `bounds` instead of `observations` and `boundingBox`.
-- Replace `maxCandidates: n` with `format: textRegions({ alternatives: n - 1 })`. The best reading lives on the region itself.
+- For structured results, use `await ocr(input, { format: textRegions() })`. This returns an array of `TextRegionsPage` objects even for one image. Use `TextRegionsPage` instead of `OcrResult` and `TextRegion` instead of `Observation`. Read `regions` and `bounds` instead of `observations` and `boundingBox`. Regions no longer expose `requestRevision`.
+- Replace `ocr.pages(input)` with `streamOcr(input)`. Call it again for each pass. Instead of `OcrPages`, use `AsyncIterable<StreamPage>` for text or `AsyncIterable<StreamPage & TextRegionsPage>` with `format: textRegions()`.
+- Replace `maxCandidates: n` with `format: textRegions({ alternatives: n - 1 })`. Read the best result from `region.text` and `region.confidence`. Unlike `candidates`, `region.alternatives` excludes the best result.
+- Use `Bytes` for byte-only parameters. `Input` now also accepts local paths and `file:` URLs.
 - Replace `createSearchablePdf({ inputPath, outputPath })` with `createSearchablePdf(inputPath, { output: outputPath })`.
 
 ## Errors

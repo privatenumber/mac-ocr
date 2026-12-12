@@ -32,7 +32,7 @@ mac-ocr https://example.com/sign.png
 | `--roi <x,y,w,h>` | full | Region of interest in normalized, top-left-origin coordinates (each in `0–1`; `x+w ≤ 1`, `y+h ≤ 1`). Detection re-normalizes to the region, so this also rescues text too small relative to the full page (see below). |
 | `--fast` | off | Character-by-character recognition instead of the default neural net — faster, but lower accuracy. See [Recognition levels](#recognition-levels). |
 | `--password <password>` | — | Password for an encrypted PDF. Prefer the `MAC_OCR_PDF_PASSWORD` env var to keep it out of the process list / shell history. |
-| `-l, --language <code>` | auto | Recognition language (BCP-47, repeatable), e.g. `-l en-US -l ja-JP`. Validated against `mac-ocr languages` (case-insensitive) — an unsupported code fails with exit 64 instead of silently recognizing nothing. |
+| `-l, --language <code>` | auto | Repeat for each language (BCP-47). Order matters: for a mostly Japanese form with some English, try `-l ja-JP -l en-US`. Explicit languages can recover text that automatic detection misses. Codes must match `mac-ocr languages` (case-insensitive) or the command exits with status 64. |
 | `-c, --confidence <0–1>` | `0` | Drop observations below this confidence. |
 | `-w, --custom-words <word>` | — | Custom vocabulary word (repeatable). |
 | `--custom-words-file <path>` | — | Custom vocabulary file (one word per line). |
